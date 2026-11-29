@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +21,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -76,6 +78,8 @@ namespace 银测
         std::mutex 全局锁;
         std::vector<包追踪配置> 配置集;
         std::vector<包追踪状态> 结果集;
+        //最近一次扫描使用的包表（供重新扫描）
+        std::vector<测试包> 最近包表;
         bool 已扫描 = false;
         std::atomic<bool> 待刷新{ false };
 
@@ -1135,10 +1139,11 @@ namespace 银测
             }
         }
 
-        //用现有包表重建配置集
-        void 配置集重建(const std::vector<测试包>& 包表, const nlohmann::json& 基线根)
+        //用现有包表构建配置集（在锁外执行重活）
+        std::vector<包追踪配置> 配置集构建(const std::vector<测试包>& 包表,
+            const nlohmann::json& 基线根)
         {
-            配置集.clear();
+            std::vector<包追踪配置> 新配置;
             for (const 测试包& 包 : 包表)
             {
                 包追踪配置 配置;
@@ -1169,41 +1174,159 @@ namespace 银测
                 }
 
                 基线读取(配置, 基线根);
-                配置集.push_back(std::move(配置));
+                新配置.push_back(std::move(配置));
             }
+            return 新配置;
+        }
+
+        //扫描一组配置（在锁外执行重活）
+        std::vector<包追踪状态> 配置集扫描(std::vector<包追踪配置>& 新配置)
+        {
+            std::vector<包追踪状态> 新结果;
+            for (包追踪配置& 配置 : 新配置)
+                新结果.push_back(单包扫描(配置));
+            return 新结果;
+        }
+
+        //后台扫描器：单线程串行执行异步扫描请求
+        class 后台扫描器
+        {
+        public:
+            //取单例
+            static 后台扫描器& 实例(void)
+            {
+                static 后台扫描器 对象;
+                return 对象;
+            }
+
+            //提交扫描请求
+            void 请求(std::vector<测试包> 包表)
+            {
+                std::lock_guard<std::mutex> 锁(任务锁);
+                待扫描 = std::move(包表);
+                有任务 = true;
+                扫描中 = true;
+                条件.notify_one();
+            }
+
+            //是否正在扫描
+            bool 正在扫描(void) const
+            {
+                return 扫描中.load();
+            }
+
+        private:
+            //构造即启动后台线程
+            后台扫描器(void)
+            {
+                线程 = std::thread([this]() { 循环(); });
+            }
+
+            //析构：通知退出并等待线程收尾
+            ~后台扫描器(void)
+            {
+                {
+                    std::lock_guard<std::mutex> 锁(任务锁);
+                    退出 = true;
+                }
+                条件.notify_all();
+                if (线程.joinable())
+                    线程.join();
+            }
+
+            //后台循环
+            void 循环(void)
+            {
+                for (;;)
+                {
+                    std::vector<测试包> 包表;
+                    {
+                        std::unique_lock<std::mutex> 锁(任务锁);
+                        条件.wait(锁, [this]() { return 有任务 || 退出; });
+                        //退出前不再处理新任务
+                        if (退出)
+                            return;
+                        包表 = 待扫描;
+                        有任务 = false;
+                    }
+
+                    //执行同步扫描（内部只在收尾时短暂持锁）
+                    源码追踪_扫描(包表);
+
+                    //若又来了新请求，保持“扫描中”
+                    std::lock_guard<std::mutex> 锁(任务锁);
+                    扫描中 = 有任务;
+                }
+            }
+
+            //任务队列
+            mutable std::mutex 任务锁;
+            std::condition_variable 条件;
+            std::vector<测试包> 待扫描;
+            bool 有任务 = false;
+            bool 退出 = false;
+            std::thread 线程;
+            std::atomic<bool> 扫描中{ false };
+        };
+    }
+
+    //扫描全部测试包并刷新结果（同步）
+    void 源码追踪_扫描(const std::vector<测试包>& 包表)
+    {
+        //锁外完成文件扫描与 git 查询
+        const nlohmann::json 基线根 = 基线读取根();
+        std::vector<包追踪配置> 新配置 = 配置集构建(包表, 基线根);
+        std::vector<包追踪状态> 新结果 = 配置集扫描(新配置);
+
+        //收尾时短暂持锁替换结果
+        {
+            std::lock_guard<std::mutex> 锁(全局锁);
+            配置集 = std::move(新配置);
+            结果集 = std::move(新结果);
+            最近包表 = 包表;
+            已扫描 = true;
+            待刷新 = false;
         }
     }
 
-    //扫描全部测试包并刷新结果
-    void 源码追踪_扫描(const std::vector<测试包>& 包表)
-    {
-        std::lock_guard<std::mutex> 锁(全局锁);
-        const nlohmann::json 基线根 = 基线读取根();
-        配置集重建(包表, 基线根);
-
-        结果集.clear();
-        for (包追踪配置& 配置 : 配置集)
-            结果集.push_back(单包扫描(配置));
-        已扫描 = true;
-        待刷新 = false;
-    }
-
-    //用上次扫描的包表重新扫描
+    //用上次扫描的包表重新扫描（同步）
     void 源码追踪_重新扫描(void)
     {
-        std::lock_guard<std::mutex> 锁(全局锁);
-        //未扫描过就不处理
-        if (!已扫描)
-            return;
+        std::vector<测试包> 包表;
+        {
+            std::lock_guard<std::mutex> 锁(全局锁);
+            //未扫描过就不处理
+            if (!已扫描)
+                return;
+            包表 = 最近包表;
+        }
+        源码追踪_扫描(包表);
+    }
 
-        const nlohmann::json 基线根 = 基线读取根();
-        for (包追踪配置& 配置 : 配置集)
-            基线读取(配置, 基线根);
+    //异步扫描
+    void 源码追踪_扫描_异步(const std::vector<测试包>& 包表)
+    {
+        后台扫描器::实例().请求(包表);
+    }
 
-        结果集.clear();
-        for (包追踪配置& 配置 : 配置集)
-            结果集.push_back(单包扫描(配置));
-        待刷新 = false;
+    //异步重扫
+    void 源码追踪_重新扫描_异步(void)
+    {
+        std::vector<测试包> 包表;
+        {
+            std::lock_guard<std::mutex> 锁(全局锁);
+            //未扫描过就不处理
+            if (!已扫描)
+                return;
+            包表 = 最近包表;
+        }
+        后台扫描器::实例().请求(std::move(包表));
+    }
+
+    //是否正在后台扫描
+    bool 源码追踪_是否扫描中(void)
+    {
+        return 后台扫描器::实例().正在扫描();
     }
 
     //是否启用了任一包的追踪
@@ -1322,10 +1445,19 @@ namespace 银测
         if (成功包标识.empty())
             return;
 
-        std::lock_guard<std::mutex> 锁(全局锁);
-        //未扫描过就不处理
-        if (!已扫描)
-            return;
+        //复制配置，重活放到锁外
+        std::vector<包追踪配置> 本地配置;
+        {
+            std::lock_guard<std::mutex> 锁(全局锁);
+            //未扫描过就不处理
+            if (!已扫描)
+                return;
+            本地配置 = 配置集;
+        }
+
+        //基线文件读写串行化
+        static std::mutex 基线写锁;
+        std::lock_guard<std::mutex> 写锁(基线写锁);
 
         nlohmann::json 根 = 基线读取根();
         if (!根.is_object())
@@ -1337,7 +1469,7 @@ namespace 银测
         bool 有改动 = false;
         for (const std::string& 标识 : 成功包标识)
         {
-            for (包追踪配置& 配置 : 配置集)
+            for (包追踪配置& 配置 : 本地配置)
             {
                 //只处理本次成功的包
                 if (配置.包.标识 != 标识 || !配置.启用)

@@ -120,7 +120,9 @@ namespace 银测
 
     //执行一个测试包
     bool 运行_执行(const 测试包& 包, const std::string& 过滤串,
-                   std::vector<用例结果>& 输出, 包汇总& 汇总, std::string& 错误)
+                   std::vector<用例结果>& 输出, 包汇总& 汇总, std::string& 错误,
+                   const 用例回调& 用例通知, const 总数回调& 总数通知,
+                   const std::atomic<bool>* 停止标志)
     {
         输出.clear();
         汇总 = 包汇总{};
@@ -131,10 +133,49 @@ namespace 银测
             参数.push_back("--gtest_filter=" + 过滤串);
         参数.push_back("--gtest_color=no");
 
+        //流式解析器：边读边产出
+        流式控制台解析器 解析器;
+        auto 行处理 = [&](const std::string& 行, bool 错误流)
+        {
+            //stderr 不参与用例解析
+            if (错误流)
+                return;
+
+            const int 旧总数 = 解析器.总数获取();
+            解析器.行喂入(行);
+            const int 新总数 = 解析器.总数获取();
+            //首次解析到总数时通知
+            if (新总数 > 0 && 新总数 != 旧总数 && 总数通知)
+                总数通知(新总数);
+
+            //立即交付已完成用例
+            std::vector<用例结果> 新增 = 解析器.结果取出();
+            for (const 用例结果& 单项 : 新增)
+            {
+                输出.push_back(单项);
+                if (用例通知)
+                    用例通知(单项);
+            }
+        };
+
         //计时
         const auto 开始 = std::chrono::steady_clock::now();
         执行结果 执行;
-        const bool 启动成功 = 进程_执行(包.可执行文件, 参数, 包.工作目录, 包.超时毫秒, 执行, 错误);
+        const bool 启动成功 = 进程_执行(包.可执行文件, 参数, 包.工作目录, 包.超时毫秒,
+            执行, 错误, 行处理, 停止标志);
+
+        //收尾：未闭合用例按失败处理（正常结束 / 超时 / 停止都执行）
+        解析器.收尾();
+        {
+            std::vector<用例结果> 剩余 = 解析器.结果取出();
+            for (const 用例结果& 单项 : 剩余)
+            {
+                输出.push_back(单项);
+                if (用例通知)
+                    用例通知(单项);
+            }
+        }
+
         const auto 结束 = std::chrono::steady_clock::now();
         汇总.秒 = std::chrono::duration<double>(结束 - 开始).count();
 
@@ -142,23 +183,20 @@ namespace 银测
         if (!启动成功)
             return false;
 
-        //超时：附上已捕获输出的末段
-        if (执行.超时)
+        //流式解析不到结果时退回整段解析（极少数输出格式异常）
+        if (输出.empty() && !执行.已停止)
         {
-            错误 = "测试包运行超时（" + std::to_string(包.超时毫秒) + " ms）\n" +
-                尾部_截取(执行.标准输出, 2000);
-            return false;
-        }
-
-        //解析控制台输出
-        std::string 解析错误;
-        if (!控制台_解析(执行.标准输出, 输出, 解析错误))
-        {
-            错误 = 解析错误 + "（退出码 " + std::to_string(执行.退出码) + "）";
-            //附带标准错误末段，便于定位
-            if (!执行.标准错误.empty())
-                错误 += "\n" + 尾部_截取(执行.标准错误, 2000);
-            return false;
+            std::vector<用例结果> 兜底;
+            std::string 解析错误;
+            if (控制台_解析(执行.标准输出, 兜底, 解析错误))
+            {
+                for (const 用例结果& 单项 : 兜底)
+                {
+                    输出.push_back(单项);
+                    if (用例通知)
+                        用例通知(单项);
+                }
+            }
         }
 
         //统计各类计数与套件数
@@ -176,6 +214,28 @@ namespace 银测
         }
         汇总.用例数 = static_cast<int>(输出.size());
         汇总.套件数 = static_cast<int>(套件集.size());
+
+        //被停止：保留已产出的部分结果，不按错误处理
+        if (执行.已停止)
+            return true;
+
+        //超时：附上已捕获输出的末段
+        if (执行.超时)
+        {
+            错误 = "测试包运行超时（" + std::to_string(包.超时毫秒) + " ms）\n" +
+                尾部_截取(执行.标准输出, 2000);
+            return false;
+        }
+
+        //没有任何结果
+        if (输出.empty())
+        {
+            错误 = "未从测试包输出中解析到任何用例结果（退出码 "
+                + std::to_string(执行.退出码) + "）";
+            if (!执行.标准错误.empty())
+                错误 += "\n" + 尾部_截取(执行.标准错误, 2000);
+            return false;
+        }
 
         //非零退出但没有任何失败，说明测试包异常退出（崩溃 / 参数错误）
         if (执行.退出码 != 0 && 汇总.失败数 == 0)
@@ -216,6 +276,7 @@ namespace 银测
         pending_ = cases;
         queued_ = true;
         stop_requested_ = false;
+        停止标志_ = false;
         running_ = true;
         return true;
     }
@@ -230,6 +291,7 @@ namespace 银测
     {
         std::lock_guard<std::mutex> 锁(mtx_);
         stop_requested_ = true;
+        停止标志_ = true;
     }
 
     void Test_Runner::clear_results(void)
@@ -250,6 +312,8 @@ namespace 银测
         std::lock_guard<std::mutex> 锁(mtx_);
         queued_ = false;
         running_ = false;
+        stop_requested_ = true;
+        停止标志_ = true;
         pending_.clear();
     }
 
@@ -359,7 +423,8 @@ namespace 银测
         int 轮失败 = 0;
         int 轮跳过 = 0;
         int 轮总数 = 0;
-        std::unordered_set<std::string> 套件集;
+        //过滤模式：用例清单为空，总数由 gtest 报告行累加
+        const bool 过滤模式 = cases.empty() && !过滤串.empty();
 
         //轮首复位
         {
@@ -388,28 +453,18 @@ namespace 银测
             if (本地过滤.empty())
                 continue;
 
-            std::vector<用例结果> 结果集;
-            包汇总 汇总;
-            std::string 错误;
-            const bool 成功 = 运行_执行(运行项.包, 本地过滤, 结果集, 汇总, 错误);
-
-            std::lock_guard<std::mutex> 锁(mtx_);
-            //包级错误：记录后继续下一包
-            if (!成功)
+            //包开始行先落库，界面立即显示
             {
-                errors_.push_back("[" + 运行项.包.标识 + "] " + 错误);
-                line_append("[" + 运行项.包.标识 + "] 错误：" + 错误, 3);
-                exit_code_ = 1;
-                continue;
+                std::lock_guard<std::mutex> 锁(mtx_);
+                line_append("[" + 运行项.包.标识 + "] " + 运行项.包.名称, 0);
             }
 
-            line_append("[" + 运行项.包.标识 + "] " + 运行项.包.名称, 0);
-
-            //本包失败计数（用于基线更新）
+            //本包统计（仅由输出读取线程写入，进程结束后再读取）
             int 本包失败 = 0;
+            int 本包用例数 = 0;
 
-            //逐条结果入库
-            for (const auto& 单项 : 结果集)
+            //单用例实时入库
+            auto 用例通知 = [&](const 用例结果& 单项)
             {
                 Case_Result 结果;
                 结果.suite = 单项.套件;
@@ -428,10 +483,14 @@ namespace 银测
                     结果.status = Case_Status::Passed;
                 结果.failures = 失败信息_拆分(单项.失败信息);
 
+                std::lock_guard<std::mutex> 锁(mtx_);
                 case_store(结果);
                 ++completed_;
                 ++轮总数;
-                套件集.insert(结果.suite);
+                ++本包用例数;
+                //总数未知时保证进度不越界
+                if (total_ < completed_)
+                    total_ = completed_;
 
                 //累计计数与输出行
                 if (结果.status == Case_Status::Passed)
@@ -452,11 +511,44 @@ namespace 银测
                     ++轮跳过;
                     line_append("[ 跳过 ] " + 结果.suite + "." + 结果.name, 4);
                 }
+            };
+
+            //gtest 报告的总数：过滤模式下累加，选择模式下沿用预知总数
+            auto 总数通知 = [&](int 数量)
+            {
+                //选择模式总数已在轮首确定
+                if (!过滤模式)
+                    return;
+                std::lock_guard<std::mutex> 锁(mtx_);
+                total_ += 数量;
+            };
+
+            std::vector<用例结果> 结果集;
+            包汇总 汇总;
+            std::string 错误;
+            const bool 成功 = 运行_执行(运行项.包, 本地过滤, 结果集, 汇总, 错误,
+                用例通知, 总数通知, &停止标志_);
+
+            //包级错误：记录后继续下一包
+            if (!成功)
+            {
+                std::lock_guard<std::mutex> 锁(mtx_);
+                errors_.push_back("[" + 运行项.包.标识 + "] " + 错误);
+                line_append("[" + 运行项.包.标识 + "] 错误：" + 错误, 3);
+                exit_code_ = 1;
+                continue;
             }
 
             //整包无失败且有用例，记为可更新基线的成功包
-            if (!结果集.empty() && 本包失败 == 0)
+            if (本包用例数 > 0 && 本包失败 == 0 && !停止标志_.load())
+            {
+                std::lock_guard<std::mutex> 锁(mtx_);
                 green_packages_.push_back(运行项.包.标识);
+            }
+
+            //收到停止请求：不再执行后续包
+            if (停止标志_.load())
+                break;
         }
 
         //轮末汇总
@@ -483,5 +575,8 @@ namespace 银测
         //有失败或包级错误即判本轮失败
         if (轮失败 > 0 || !errors_.empty())
             exit_code_ = 1;
+        //用户主动停止：使用独立退出码，避免被当作全绿
+        if (停止标志_.load())
+            exit_code_ = 130;
     }
 }

@@ -5,6 +5,8 @@
 #include "测试包.h"
 #include "测试运行记录.h"
 
+#include <atomic>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -42,9 +44,19 @@ namespace 银测
     //列出一个测试包的套件与用例
     bool 运行_列举(const 测试包& 包, std::vector<套件清单项>& 输出, std::string& 错误);
 
+    //单用例实时通知
+    using 用例回调 = std::function<void(const 用例结果&)>;
+    //总用例数通知（gtest 报告 Running N tests 时触发）
+    using 总数回调 = std::function<void(int)>;
+
     //执行一个测试包（过滤串为空表示全跑）
+    //用例通知 / 总数通知：可选，用于边跑边刷新界面
+    //停止标志：可选，置位后立即终止测试进程
     bool 运行_执行(const 测试包& 包, const std::string& 过滤串,
-                   std::vector<用例结果>& 输出, 包汇总& 汇总, std::string& 错误);
+                   std::vector<用例结果>& 输出, 包汇总& 汇总, std::string& 错误,
+                   const 用例回调& 用例通知 = {},
+                   const 总数回调& 总数通知 = {},
+                   const std::atomic<bool>* 停止标志 = nullptr);
 
     //测试运行器：对外接口沿用旧测试层（request_run / poll_on_caller / 快照）
     class Test_Runner
@@ -114,6 +126,8 @@ namespace 银测
         bool queued_ = false;
         //是否收到停止请求
         bool stop_requested_ = false;
+        //原子停止标志（供子进程轮询，避免长期持锁）
+        std::atomic<bool> 停止标志_{ false };
         //是否打印测试包原始输出
         bool detailed_ = false;
         //是否处于运行状态

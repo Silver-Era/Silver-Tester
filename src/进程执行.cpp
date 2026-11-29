@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <thread>
 
 
@@ -63,14 +64,45 @@ namespace 银测
             return 结果;
         }
 
-        //持续读取管道直到对端关闭
-        void 管道_读取(HANDLE 读端, std::string& 输出)
+        //持续读取管道：全量累积，并在有回调时按行实时触发
+        void 管道_读取(HANDLE 读端, std::string& 输出, const 输出行回调& 行回调, bool 错误流)
         {
             char 缓冲[4096];
             DWORD 已读 = 0;
+            //未成行的残留
+            std::string 残留;
+
             //读空即对端已关闭
             while (::ReadFile(读端, 缓冲, sizeof(缓冲), &已读, nullptr) && 已读 > 0)
+            {
                 输出.append(缓冲, 已读);
+                //没有回调时只累积
+                if (!行回调)
+                    continue;
+
+                残留.append(缓冲, 已读);
+                std::size_t 起点 = 0;
+                std::size_t 位置 = 0;
+                //逐行切分
+                while ((位置 = 残留.find('\n', 起点)) != std::string::npos)
+                {
+                    std::string 行 = 残留.substr(起点, 位置 - 起点);
+                    //去掉行尾回车
+                    if (!行.empty() && 行.back() == '\r')
+                        行.pop_back();
+                    行回调(行, 错误流);
+                    起点 = 位置 + 1;
+                }
+                残留.erase(0, 起点);
+            }
+
+            //收尾：最后一行可能没有换行
+            if (行回调 && !残留.empty())
+            {
+                if (!残留.empty() && 残留.back() == '\r')
+                    残留.pop_back();
+                行回调(残留, 错误流);
+            }
         }
 
         //关闭句柄（空句柄安全跳过）
@@ -90,7 +122,9 @@ namespace 银测
                    const std::filesystem::path& 工作目录,
                    int 超时毫秒,
                    执行结果& 输出,
-                   std::string& 错误)
+                   std::string& 错误,
+                   const 输出行回调& 行回调,
+                   const std::atomic<bool>* 停止标志)
     {
         //输出结构复位
         输出 = 执行结果{};
@@ -138,9 +172,20 @@ namespace 银测
         //工作目录为空时沿用当前目录
         const std::wstring 工作目录宽 = 工作目录.empty() ? std::wstring() : 工作目录.wstring();
 
+        //作业对象：测试器退出时连带结束子进程，杜绝孤儿
+        HANDLE 作业 = ::CreateJobObjectW(nullptr, nullptr);
+        if (作业 != nullptr)
+        {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION 限制{};
+            限制.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            ::SetInformationJobObject(作业, JobObjectExtendedLimitInformation,
+                &限制, sizeof(限制));
+        }
+
         PROCESS_INFORMATION 进程{};
+        //先挂起创建，挂进作业后再恢复，避免子进程抢先派生子进程
         const BOOL 成功 = ::CreateProcessW(程序.wstring().c_str(), 命令行.data(),
-            nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+            nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
             nullptr, 工作目录.empty() ? nullptr : 工作目录宽.c_str(), &启动, &进程);
 
         //父进程不再需要写端
@@ -153,30 +198,77 @@ namespace 银测
             const DWORD 错误码 = ::GetLastError();
             句柄_关闭(输出读);
             句柄_关闭(错误读);
+            句柄_关闭(作业);
             错误 = "启动测试包失败（错误码 " + std::to_string(错误码) + "）：" + 编码_路径到utf8(程序);
             return false;
         }
 
-        //并发读取两条管道，避免缓冲区写满导致子进程阻塞
-        std::thread 输出线程(管道_读取, 输出读, std::ref(输出.标准输出));
-        std::thread 错误线程(管道_读取, 错误读, std::ref(输出.标准错误));
-
-        //等待子进程结束（超时则强制终止）
-        const DWORD 等待结果 = ::WaitForSingleObject(进程.hProcess,
-            超时毫秒 > 0 ? static_cast<DWORD>(超时毫秒) : INFINITE);
-        if (等待结果 == WAIT_TIMEOUT)
+        //挂入作业并恢复执行
+        if (作业 != nullptr)
+            ::AssignProcessToJobObject(作业, 进程.hProcess);
+        if (::ResumeThread(进程.hThread) == static_cast<DWORD>(-1))
         {
-            输出.超时 = true;
+            错误 = "无法恢复子进程执行";
             ::TerminateProcess(进程.hProcess, 1);
-            ::WaitForSingleObject(进程.hProcess, 5000);
         }
+
+        //并发读取两条管道，避免缓冲区写满导致子进程阻塞
+        std::thread 输出线程(管道_读取, 输出读, std::ref(输出.标准输出),
+            std::cref(行回调), false);
+        std::thread 错误线程(管道_读取, 错误读, std::ref(输出.标准错误),
+            std::cref(行回调), true);
+
+        //等待子进程结束：轮询停止标志与超时
+        const ULONGLONG 开始时间 = ::GetTickCount64();
+        bool 已强制终止 = false;
+        for (;;)
+        {
+            //外部停止请求：立即终止
+            if (停止标志 != nullptr && 停止标志->load())
+            {
+                输出.已停止 = true;
+                ::TerminateProcess(进程.hProcess, 2);
+                已强制终止 = true;
+                break;
+            }
+
+            //每 100ms 检查一次，保证停止响应速度
+            DWORD 等待毫秒 = 100;
+            if (超时毫秒 > 0)
+            {
+                const ULONGLONG 已过 = ::GetTickCount64() - 开始时间;
+                //超时：终止并标记
+                if (已过 >= static_cast<ULONGLONG>(超时毫秒))
+                {
+                    输出.超时 = true;
+                    ::TerminateProcess(进程.hProcess, 3);
+                    已强制终止 = true;
+                    break;
+                }
+                const ULONGLONG 剩余 = static_cast<ULONGLONG>(超时毫秒) - 已过;
+                等待毫秒 = static_cast<DWORD>((std::min)(剩余,
+                    static_cast<ULONGLONG>(等待毫秒)));
+            }
+
+            const DWORD 等待结果 = ::WaitForSingleObject(进程.hProcess, 等待毫秒);
+            //正常退出
+            if (等待结果 == WAIT_OBJECT_0)
+                break;
+            //等待失败：结束轮询
+            if (等待结果 == WAIT_FAILED)
+                break;
+        }
+
+        //强制终止后等待进程完全退出
+        if (已强制终止)
+            ::WaitForSingleObject(进程.hProcess, 5000);
 
         //取退出码
         DWORD 退出码 = 1;
         ::GetExitCodeProcess(进程.hProcess, &退出码);
         输出.退出码 = static_cast<int>(退出码);
-        //超时统一记为 -1，便于上层区分
-        if (输出.超时)
+        //强制终止统一记为 -1，便于上层区分
+        if (输出.超时 || 输出.已停止)
             输出.退出码 = -1;
 
         //等待读取线程收尾并回收句柄
@@ -186,6 +278,8 @@ namespace 银测
         句柄_关闭(错误读);
         句柄_关闭(进程.hThread);
         句柄_关闭(进程.hProcess);
+        //关闭作业：连带回收可能残留的孙进程
+        句柄_关闭(作业);
         return true;
     }
 }

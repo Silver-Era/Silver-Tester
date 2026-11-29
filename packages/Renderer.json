@@ -1,0 +1,9 @@
+{
+  "id": "Renderer",
+  "display": "EngineRenderer 层",
+  "executable": "../../SilverEngine/Engine/EngineRenderer/tests/EngineRendererTests.exe",
+  "working_directory": "../../SilverEngine/Engine/EngineRenderer/tests",
+  "timeout_ms": 1800000,
+  "needs_gpu": true,
+  "args": []
+}

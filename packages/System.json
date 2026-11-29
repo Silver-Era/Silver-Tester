@@ -1,0 +1,9 @@
+{
+  "id": "System",
+  "display": "EngineSystem 层",
+  "executable": "../../SilverEngine/Engine/EngineSystem/tests/EngineSystemTests.exe",
+  "working_directory": "../../SilverEngine/Engine/EngineSystem/tests",
+  "timeout_ms": 900000,
+  "needs_gpu": false,
+  "args": []
+}

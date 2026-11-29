@@ -1,0 +1,9 @@
+{
+  "id": "Foundation",
+  "display": "EngineFoundation 层",
+  "executable": "../../SilverEngine/Engine/EngineFoundation/tests/EngineFoundationTests.exe",
+  "working_directory": "../../SilverEngine/Engine/EngineFoundation/tests",
+  "timeout_ms": 900000,
+  "needs_gpu": false,
+  "args": []
+}

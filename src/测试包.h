@@ -1,0 +1,38 @@
+//测试包 —— 声明（测试包模型与清单读取）
+#pragma once
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+
+//银测命名空间
+namespace 银测
+{
+    //一个可被调度的测试包（对应一份清单文件）
+    struct 测试包
+    {
+        //包标识（清单 id，用于 --package 筛选）
+        std::string 标识;
+        //展示名（控制台显示）
+        std::string 名称;
+        //可执行文件绝对路径
+        std::filesystem::path 可执行文件;
+        //工作目录绝对路径
+        std::filesystem::path 工作目录;
+        //单次运行超时（毫秒，<=0 表示不限）
+        int 超时毫秒 = 0;
+        //是否独占显卡（供后续调度串行化）
+        bool 需要显卡 = false;
+        //追加到测试包命令行的固定参数
+        std::vector<std::string> 附加参数;
+        //清单文件自身路径
+        std::filesystem::path 清单路径;
+    };
+
+    //读取一份测试包清单
+    bool 测试包_读取(const std::filesystem::path& 清单路径, 测试包& 输出, std::string& 错误);
+
+    //扫描目录下全部清单（按文件名排序，保证顺序稳定）
+    std::vector<测试包> 测试包_扫描(const std::filesystem::path& 目录, std::vector<std::string>& 错误集);
+}

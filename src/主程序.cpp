@@ -8,6 +8,8 @@
 #include "测试选择模型.h"
 #include "源码追踪.h"
 #include "用例源码索引.h"
+#include "运行记录.h"
+#include "测试报告.h"
 #include "退出等待判定.h"
 
 #include "nlohmann/json.hpp"
@@ -48,6 +50,8 @@ namespace 银测
             bool 选择器已指定 = false;
             //统一结果 JSON 输出路径
             std::filesystem::path 输出json;
+            //JUnit XML 输出路径（供 CI 使用）
+            std::filesystem::path 输出junit;
             //超时覆盖（毫秒，<0 表示用包内配置）
             int 超时毫秒 = -1;
             //是否打印测试包原始输出
@@ -86,6 +90,7 @@ namespace 银测
                 "  --filter <过滤串>    gtest 过滤串，直接透传\n"
                 "  --selector <模式>    off / console / window（缺省：无过滤串时 window）\n"
                 "  --json <文件>        输出统一结果 JSON\n"
+                "  --junit <文件>       输出 JUnit XML 报告\n"
                 "  --timeout <毫秒>     覆盖单包超时\n"
                 "  --verbose            失败时打印测试包原始输出\n"
                 "  --wait               结束后等待按键\n"
@@ -187,6 +192,13 @@ namespace 银测
                     if (!取值(文本))
                         return false;
                     输出.输出json = 编码_utf8到路径(文本);
+                }
+                else if (项 == "--junit")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    输出.输出junit = 编码_utf8到路径(文本);
                 }
                 else if (项 == "--timeout")
                 {
@@ -363,7 +375,10 @@ namespace 银测
                 }
             }
 
-            //设置测试包并执行
+            //设置测试包并执行（先留一份包表用于环境快照）
+            std::vector<测试包> 环境包表;
+            for (const 运行包& 项 : 运行包集)
+                环境包表.push_back(项.包);
             运行器.packages_set(std::move(运行包集), 选项值.详细);
             运行器.poll_on_caller();
 
@@ -447,6 +462,34 @@ namespace 银测
                 }
             }
 
+            //JUnit 报告（供 CI 使用）
+            if (!选项值.输出junit.empty())
+            {
+                运行记录 记录;
+                记录.时间 = 运行记录_当前时间();
+                记录.轮号 = 轮次集.empty() ? 0 : 轮次集.back().round;
+                记录.耗时毫秒 = 轮次集.empty() ? 0 : 轮次集.back().elapsed_ms;
+                for (const auto& 轮 : 轮次集)
+                {
+                    记录.汇总.total += 轮.total;
+                    记录.汇总.passed += 轮.passed;
+                    记录.汇总.failed += 轮.failed;
+                    记录.汇总.skipped += 轮.skipped;
+                    记录.汇总.不稳定数 += 轮.不稳定数;
+                }
+                记录.汇总.elapsed_ms = 记录.耗时毫秒;
+                记录.用例 = 结果集;
+                记录.包级错误 = 错误集;
+                运行记录_环境采集(环境包表, 记录.环境);
+
+                std::string 报告错误;
+                if (!测试报告_写出JUnit(记录, 选项值.输出junit, 报告错误))
+                {
+                    std::fprintf(stderr, "错误：%s\n", 报告错误.c_str());
+                    return 2;
+                }
+            }
+
             //错误优先于用例失败
             if (!错误集.empty())
                 return 2;
@@ -482,6 +525,9 @@ namespace 银测
             //缺省包目录为程序目录/packages
             if (选项值.包目录.empty())
                 选项值.包目录 = 程序目录() / "packages";
+
+            //运行记录根目录：程序目录/运行记录
+            运行记录_目录设置(程序目录() / 编码_utf8到路径("运行记录"));
 
             //扫描测试包
             std::vector<std::string> 发现错误;

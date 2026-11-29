@@ -9,10 +9,15 @@
 #include "源码追踪.h"
 //获取用例源码索引（用例自身文件 / 行号 / 行数）
 #include "用例源码索引.h"
+//获取运行记录（历史轮次浏览）
+#include "运行记录.h"
+//命令 UTF-8 路径显示
+#include "编码.h"
 
 //Dear ImGui
 #include "imgui.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <unordered_map>
@@ -778,6 +783,224 @@ namespace 银测
             }
             ImGui::EndChild();
         }
+
+        //运行历史页：浏览已落盘的历史运行记录
+        void 运行历史页绘制(Test_Runner& runner)
+        {
+            //—— 页面持有状态（跨帧保持） ——
+            //历史索引
+            static std::vector<运行记录索引项> 索引表;
+            //是否已扫描过索引
+            static bool 已扫描 = false;
+            //当前选中序号（-1 表示未选中）
+            static int 选中 = -1;
+            //已读取的记录路径（换选中时重读）
+            static std::string 已读路径;
+            //当前记录
+            static 运行记录 当前记录;
+            //当前记录是否读取成功
+            static bool 记录有效 = false;
+            //读取错误
+            static std::string 读取错误;
+            //上一帧是否运行中（用于运行结束后自动刷新）
+            static bool 上次运行中 = false;
+
+            //运行刚结束：自动刷新历史
+            const bool 运行中 = runner.is_running();
+            if (上次运行中 && !运行中)
+            {
+                已扫描 = false;
+                记录有效 = false;
+            }
+            上次运行中 = 运行中;
+
+            //首次进入或手动刷新时扫描索引
+            if (!已扫描)
+            {
+                std::string 扫描错误;
+                运行记录_历史扫描(索引表, 扫描错误);
+                已扫描 = true;
+                //索引变短后旧选中越界
+                if (选中 >= static_cast<int>(索引表.size()))
+                    选中 = -1;
+            }
+
+            //顶部：刷新 + 目录
+            if (ImGui::Button("刷新历史"))
+            {
+                已扫描 = false;
+                记录有效 = false;
+            }
+            ImGui::SameLine();
+            ImGui::TextColored(次要色, "共 %zu 轮 · %s", 索引表.size(),
+                编码_路径到utf8(运行记录_目录获取()).c_str());
+            ImGui::Spacing();
+
+            //无任何历史
+            if (索引表.empty())
+            {
+                ImGui::TextColored(次要色, "暂无历史记录：运行一轮测试后会自动落盘");
+                return;
+            }
+            //默认选中最新一条
+            if (选中 < 0)
+                选中 = 0;
+
+            const float 栏间距 = 10.0f;
+            const float 主体宽度 = ImGui::GetContentRegionAvail().x;
+            const float 左栏宽 = (std::clamp)(主体宽度 * 0.32f, 320.0f, 520.0f);
+            const float 右栏宽 = (std::max)(主体宽度 - 左栏宽 - 栏间距, 300.0f);
+
+            //左栏：历史列表
+            卡片样式压入();
+            ImGui::BeginChild("##历史列表", ImVec2(左栏宽, 0.0f), ImGuiChildFlags_Borders);
+            {
+                卡片标题("运行历史", "按时间倒序");
+                ImGui::BeginChild("##历史滚动", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+                {
+                    for (int 序号 = 0; 序号 < static_cast<int>(索引表.size()); ++序号)
+                    {
+                        const 运行记录索引项& 项 = 索引表[static_cast<std::size_t>(序号)];
+                        std::string 标签 = 项.时间 + "  第" + std::to_string(项.轮号) +
+                            "轮  " + std::to_string(项.通过) + "/" + std::to_string(项.总数);
+                        if (项.失败 > 0)
+                            标签 += "  失败 " + std::to_string(项.失败);
+                        if (ImGui::Selectable(标签.c_str(), 选中 == 序号))
+                            选中 = 序号;
+                    }
+                }
+                ImGui::EndChild();
+            }
+            ImGui::EndChild();
+            卡片样式弹出();
+
+            ImGui::SameLine(0.0f, 栏间距);
+
+            //右栏：选中记录的详情
+            const 运行记录索引项& 选中项 = 索引表[static_cast<std::size_t>(选中)];
+            const std::string 选中路径 = 编码_路径到utf8(选中项.路径);
+            if (已读路径 != 选中路径)
+            {
+                已读路径 = 选中路径;
+                记录有效 = 运行记录_读取(选中项.路径, 当前记录, 读取错误);
+            }
+
+            卡片样式压入();
+            ImGui::BeginChild("##历史详情", ImVec2(右栏宽, 0.0f), ImGuiChildFlags_Borders);
+            {
+                //读取失败
+                if (!记录有效)
+                {
+                    卡片标题("历史详情");
+                    ImGui::TextColored(失败色, "读取失败：%s", 读取错误.c_str());
+                }
+                else
+                {
+                    卡片标题("历史详情", 当前记录.时间.c_str());
+                    ImGui::TextColored(次要色, "第 %d 轮 · %s · 主机 %s · 总耗时 %.2f s",
+                        当前记录.轮号, 当前记录.环境.构建配置.c_str(),
+                        当前记录.环境.主机名.c_str(),
+                        static_cast<double>(当前记录.耗时毫秒) / 1000.0);
+                    ImGui::Spacing();
+
+                    //统计胶囊
+                    const std::string 通过文本 = "通过 " + std::to_string(当前记录.汇总.passed);
+                    const std::string 失败文本 = "失败 " + std::to_string(当前记录.汇总.failed);
+                    const std::string 跳过文本 = "跳过 " + std::to_string(当前记录.汇总.skipped);
+                    const std::string 不稳定文本 = "不稳定 " + std::to_string(当前记录.汇总.不稳定数);
+                    状态胶囊(通过文本.c_str(), 成功色);
+                    ImGui::SameLine(0.0f, 6.0f);
+                    状态胶囊(失败文本.c_str(), 失败色);
+                    ImGui::SameLine(0.0f, 6.0f);
+                    状态胶囊(跳过文本.c_str(), 跳过色);
+                    ImGui::SameLine(0.0f, 6.0f);
+                    状态胶囊(不稳定文本.c_str(), 跳过色);
+                    ImGui::Spacing();
+
+                    //测试包版本
+                    if (!当前记录.环境.包环境集.empty())
+                    {
+                        ImGui::TextColored(正文色, "测试包版本");
+                        for (const 包环境& 包 : 当前记录.环境.包环境集)
+                        {
+                            const std::string 提交 = 包.提交哈希.empty() ? "-" : 包.提交哈希;
+                            ImGui::TextColored(次要色, "  %s · %s",
+                                包.标识.c_str(), 提交.c_str());
+                        }
+                    }
+
+                    ImGui::Separator();
+                    //慢用例排行（按耗时从高到低）
+                    if (!当前记录.用例.empty())
+                    {
+                        std::vector<const Case_Result*> 按耗时;
+                        按耗时.reserve(当前记录.用例.size());
+                        for (const Case_Result& 用例 : 当前记录.用例)
+                            按耗时.push_back(&用例);
+                        const std::size_t 前列数 = (std::min)(按耗时.size(),
+                            static_cast<std::size_t>(10));
+                        std::partial_sort(按耗时.begin(), 按耗时.begin() + 前列数,
+                            按耗时.end(),
+                            [](const Case_Result* 左, const Case_Result* 右)
+                            {
+                                return 左->elapsed_ms > 右->elapsed_ms;
+                            });
+                        ImGui::TextColored(正文色, "慢用例 TOP 10");
+                        for (std::size_t 序 = 0; 序 < 前列数; ++序)
+                        {
+                            const Case_Result& 用例 = *按耗时[序];
+                            ImGui::TextColored(次要色, "  %6lld ms  %s.%s",
+                                static_cast<long long>(用例.elapsed_ms),
+                                用例.suite.c_str(), 用例.name.c_str());
+                        }
+                    }
+
+                    ImGui::Separator();
+                    //当前记录内的失败用例
+                    ImGui::TextColored(正文色, "失败用例");
+                    bool 有失败 = false;
+                    for (const Case_Result& 用例 : 当前记录.用例)
+                    {
+                        if (用例.status != Case_Status::Failed)
+                            continue;
+                        有失败 = true;
+                        ImGui::TextColored(失败色, "  %s.%s", 用例.suite.c_str(),
+                            用例.name.c_str());
+                        for (const std::string& 行 : 用例.failures)
+                            ImGui::TextColored(次要色, "      %s", 行.c_str());
+                    }
+                    if (!有失败)
+                        ImGui::TextColored(成功色, "  无失败");
+
+                    //当前记录内的不稳定用例
+                    bool 有不稳定 = false;
+                    for (const Case_Result& 用例 : 当前记录.用例)
+                    {
+                        if (!用例.不稳定)
+                            continue;
+                        if (!有不稳定)
+                        {
+                            ImGui::Separator();
+                            ImGui::TextColored(正文色, "不稳定用例（重试通过）");
+                        }
+                        有不稳定 = true;
+                        ImGui::TextColored(跳过色, "  %s.%s", 用例.suite.c_str(),
+                            用例.name.c_str());
+                    }
+
+                    //包级错误
+                    if (!当前记录.包级错误.empty())
+                    {
+                        ImGui::Separator();
+                        ImGui::TextColored(失败色, "包级错误");
+                        for (const std::string& 错误 : 当前记录.包级错误)
+                            ImGui::TextColored(失败色, "  %s", 错误.c_str());
+                    }
+                }
+            }
+            ImGui::EndChild();
+            卡片样式弹出();
+        }
     }
 
     //测试执行页（原单页主体：选择树 / 运行控制 / 结果 / 详情 / 输出镜像）
@@ -930,6 +1153,15 @@ namespace 银测
         if (ImGui::Button("停止"))
             runner.request_stop();
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        //失败自动重试：轮末对失败用例重跑，重试通过记「不稳定」
+        static int 重试次数 = 0;
+        ImGui::SetNextItemWidth(108.0f);
+        if (ImGui::Combo("##失败重试", &重试次数,
+            "不重试\0重试 1 次\0重试 2 次\0重试 3 次\0"))
+            runner.retry_set(重试次数);
+        ImGui::SameLine(0.0f, 4.0f);
+        ImGui::TextColored(次要色, "失败重试");
         ImGui::SameLine();
         ImGui::TextColored(次要色, "Enter 运行 / Esc 退出");
 
@@ -1101,7 +1333,11 @@ namespace 银测
                             continue;
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
-                        状态胶囊(状态文字(用例.status), 状态色(用例.status));
+                        //不稳定用例单独用琥珀色标识
+                        if (用例.不稳定)
+                            状态胶囊("不稳定", 跳过色);
+                        else
+                            状态胶囊(状态文字(用例.status), 状态色(用例.status));
                         ImGui::TableSetColumnIndex(1);
                         //行选中（用于失败详情）
                         const std::string 行标签 = 用例.suite + "." + 用例.name;
@@ -1129,7 +1365,11 @@ namespace 银测
                 if (选中结果 >= 0 && 选中结果 < static_cast<int>(用例表.size()))
                 {
                     const Case_Result& 选中用例 = 用例表[static_cast<std::size_t>(选中结果)];
-                    状态胶囊(状态文字(选中用例.status), 状态色(选中用例.status));
+                    //不稳定用例单独用琥珀色标识
+                    if (选中用例.不稳定)
+                        状态胶囊("不稳定", 跳过色);
+                    else
+                        状态胶囊(状态文字(选中用例.status), 状态色(选中用例.status));
                     ImGui::SameLine(0.0f, 8.0f);
                     ImGui::TextColored(正文色, "%s", 选中用例.name.c_str());
                     ImGui::TextColored(次要色, "%s · %lld ms",
@@ -1269,7 +1509,7 @@ namespace 银测
             ImGui::TextColored(正文色, "白银纪元 · 测试控制台");
             ImGui::PopFont();
             ImGui::SameLine(0.0f, 12.0f);
-            ImGui::TextColored(次要色, "分层测试 / 用例源码 / 源码追踪");
+            ImGui::TextColored(次要色, "分层测试 / 用例源码 / 源码追踪 / 运行历史");
 
             ImGui::TableSetColumnIndex(1);
             if (ImGui::Button("退出界面"))
@@ -1279,7 +1519,7 @@ namespace 银测
             ImGui::EndTable();
         }
 
-        //—— 页签：测试执行 / 用例源码 / 源码追踪 ——
+        //—— 页签：测试执行 / 用例源码 / 源码追踪 / 运行历史 ——
         if (ImGui::BeginTabBar("##页面页签", ImGuiTabBarFlags_None))
         {
             if (ImGui::BeginTabItem("测试执行"))
@@ -1295,6 +1535,11 @@ namespace 银测
             if (ImGui::BeginTabItem("源码追踪"))
             {
                 源码追踪页绘制();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("运行历史"))
+            {
+                运行历史页绘制(runner);
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();

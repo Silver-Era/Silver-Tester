@@ -36,6 +36,9 @@ x86/
 *.cache
 imgui.ini
 
+# 运行记录（测试结果落盘目录）
+运行记录/
+
 # agent 本地配置
 .cyrene/
 .trae/

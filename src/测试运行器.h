@@ -80,6 +80,10 @@ namespace 银测
         void filter_set(const std::string& 过滤串);
         //请求停止：跑完当前测试包后不再继续
         void request_stop(void);
+        //设置失败自动重试次数（0 表示关闭；轮末对失败用例重跑）
+        void retry_set(int 次数);
+        //取当前失败重试次数
+        int retry_get(void) const;
         //清空全部结果与输出
         void clear_results(void);
         //关闭：请求停止并复位状态
@@ -126,6 +130,8 @@ namespace 银测
         bool queued_ = false;
         //是否收到停止请求
         bool stop_requested_ = false;
+        //失败自动重试次数（0 表示关闭）
+        int 重试次数_ = 0;
         //原子停止标志（供子进程轮询，避免长期持锁）
         std::atomic<bool> 停止标志_{ false };
         //是否打印测试包原始输出

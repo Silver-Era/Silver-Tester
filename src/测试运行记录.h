@@ -30,6 +30,8 @@ namespace 银测
         int64_t elapsed_ms = 0;
         //失败消息（逐条摘要）
         std::vector<std::string> failures{};
+        //是否为重试后通过的不稳定用例
+        bool 不稳定 = false;
     };
 
     //单轮测试汇总
@@ -45,6 +47,8 @@ namespace 银测
         int failed = 0;
         //跳过数
         int skipped = 0;
+        //不稳定用例数（首轮失败、重试通过）
+        int 不稳定数 = 0;
         //总耗时（毫秒）
         int64_t elapsed_ms = 0;
     };

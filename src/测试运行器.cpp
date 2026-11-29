@@ -2,9 +2,14 @@
 #include "测试运行器.h"
 
 #include "进程执行.h"
+#include "测试报告.h"
+#include "运行记录.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -294,6 +299,18 @@ namespace 银测
         停止标志_ = true;
     }
 
+    void Test_Runner::retry_set(int 次数)
+    {
+        std::lock_guard<std::mutex> 锁(mtx_);
+        重试次数_ = (std::max)(次数, 0);
+    }
+
+    int Test_Runner::retry_get(void) const
+    {
+        std::lock_guard<std::mutex> 锁(mtx_);
+        return 重试次数_;
+    }
+
     void Test_Runner::clear_results(void)
     {
         std::lock_guard<std::mutex> 锁(mtx_);
@@ -423,6 +440,20 @@ namespace 银测
         int 轮失败 = 0;
         int 轮跳过 = 0;
         int 轮总数 = 0;
+        //本轮不稳定用例数（首轮失败、重试通过）
+        int 轮不稳定 = 0;
+        //本轮用例（用于重试改判与落盘）
+        std::vector<Case_Result> 本轮用例;
+        //本轮包级错误
+        std::vector<std::string> 本轮错误;
+        //环境采集用的包表副本
+        std::vector<测试包> 包表副本;
+        {
+            std::lock_guard<std::mutex> 锁(mtx_);
+            包表副本.reserve(packages_.size());
+            for (const auto& 运行项 : packages_)
+                包表副本.push_back(运行项.包);
+        }
         //过滤模式：用例清单为空，总数由 gtest 报告行累加
         const bool 过滤模式 = cases.empty() && !过滤串.empty();
 
@@ -435,14 +466,14 @@ namespace 银测
             green_packages_.clear();
         }
 
-        //逐包执行
-        for (const auto& 运行项 : packages_)
+        //单包执行（串行与并行复用）
+        auto 执行单包 = [&](const 运行包& 运行项)
         {
-            //收到停止请求即收尾
+            //收到停止请求即跳过
             {
                 std::lock_guard<std::mutex> 锁(mtx_);
                 if (stop_requested_)
-                    break;
+                    return;
             }
 
             //直接过滤串优先，否则按用例清单裁剪出本包的过滤串
@@ -451,7 +482,7 @@ namespace 银测
                 本地过滤 = 包过滤串_生成(cases, 运行项.套件);
             //本包无选中内容
             if (本地过滤.empty())
-                continue;
+                return;
 
             //包开始行先落库，界面立即显示
             {
@@ -459,7 +490,7 @@ namespace 银测
                 line_append("[" + 运行项.包.标识 + "] " + 运行项.包.名称, 0);
             }
 
-            //本包统计（仅由输出读取线程写入，进程结束后再读取）
+            //本包统计（仅由本包的输出读取线程写入，进程结束后再读取）
             int 本包失败 = 0;
             int 本包用例数 = 0;
 
@@ -485,6 +516,8 @@ namespace 银测
 
                 std::lock_guard<std::mutex> 锁(mtx_);
                 case_store(结果);
+                //本轮用例留档（重试改判与运行记录使用）
+                本轮用例.push_back(结果);
                 ++completed_;
                 ++轮总数;
                 ++本包用例数;
@@ -529,14 +562,15 @@ namespace 银测
             const bool 成功 = 运行_执行(运行项.包, 本地过滤, 结果集, 汇总, 错误,
                 用例通知, 总数通知, &停止标志_);
 
-            //包级错误：记录后继续下一包
+            //包级错误：记录后继续
             if (!成功)
             {
                 std::lock_guard<std::mutex> 锁(mtx_);
                 errors_.push_back("[" + 运行项.包.标识 + "] " + 错误);
+                本轮错误.push_back("[" + 运行项.包.标识 + "] " + 错误);
                 line_append("[" + 运行项.包.标识 + "] 错误：" + 错误, 3);
                 exit_code_ = 1;
-                continue;
+                return;
             }
 
             //整包无失败且有用例，记为可更新基线的成功包
@@ -545,38 +579,193 @@ namespace 银测
                 std::lock_guard<std::mutex> 锁(mtx_);
                 green_packages_.push_back(运行项.包.标识);
             }
+        };
 
-            //收到停止请求：不再执行后续包
+        //无显卡需求的包并发执行；需要显卡的包最后串行独占执行
+        std::vector<const 运行包*> 并发包表;
+        std::vector<const 运行包*> 独占包表;
+        for (const auto& 运行项 : packages_)
+        {
+            if (运行项.包.需要显卡)
+                独占包表.push_back(&运行项);
+            else
+                并发包表.push_back(&运行项);
+        }
+
+        //并发执行（最多 4 路，避免机器过载）
+        if (!并发包表.empty())
+        {
+            std::atomic<std::size_t> 下一个{ 0 };
+            const unsigned 硬件线程 = std::thread::hardware_concurrency();
+            const int 线程数 = (std::max)(1, (std::min)(4,
+                static_cast<int>(硬件线程 == 0 ? 1 : 硬件线程)));
+            std::vector<std::thread> 线程表;
+            线程表.reserve(static_cast<std::size_t>(线程数));
+            for (int 线程序号 = 0; 线程序号 < 线程数; ++线程序号)
+            {
+                线程表.emplace_back([&]()
+                {
+                    for (;;)
+                    {
+                        //停止后不再领取新包
+                        if (停止标志_.load())
+                            return;
+                        const std::size_t 序号 = 下一个.fetch_add(1);
+                        //包已领完
+                        if (序号 >= 并发包表.size())
+                            return;
+                        执行单包(*并发包表[序号]);
+                    }
+                });
+            }
+            for (std::thread& 线程 : 线程表)
+                线程.join();
+        }
+
+        //独占显卡的包串行执行，避免并行争用设备
+        for (const 运行包* 运行项 : 独占包表)
+        {
+            //停止后不再执行
             if (停止标志_.load())
                 break;
+            执行单包(*运行项);
+        }
+
+        //—— 失败自动重试：重试通过的用例改判为「不稳定」 ——
+        int 剩余重试 = 0;
+        {
+            std::lock_guard<std::mutex> 锁(mtx_);
+            剩余重试 = 重试次数_;
+        }
+        for (int 尝试 = 1; 尝试 <= 剩余重试 && 轮失败 > 0 && !停止标志_.load(); ++尝试)
+        {
+            //收集本轮仍未通过的失败用例全名
+            std::vector<std::string> 待重试;
+            for (const Case_Result& 用例 : 本轮用例)
+            {
+                if (用例.status == Case_Status::Failed)
+                    待重试.push_back(用例.suite + "." + 用例.name);
+            }
+            //没有可重试用例
+            if (待重试.empty())
+                break;
+
+            for (const auto& 运行项 : packages_)
+            {
+                //收到停止请求立即结束重试
+                if (停止标志_.load())
+                    break;
+                const std::string 本地过滤 = 包过滤串_生成(待重试, 运行项.套件);
+                //该包没有待重试用例
+                if (本地过滤.empty())
+                    continue;
+
+                std::unordered_map<std::string, bool> 重试通过;
+                auto 重试通知 = [&](const 用例结果& 单项)
+                {
+                    重试通过[单项.套件 + "." + 单项.名称] = (单项.状态 == 用例状态::通过);
+                };
+
+                std::vector<用例结果> 重试结果;
+                包汇总 重试汇总;
+                std::string 重试错误;
+                运行_执行(运行项.包, 本地过滤, 重试结果, 重试汇总, 重试错误,
+                    重试通知, nullptr, &停止标志_);
+
+                //把重试通过的失败用例改判
+                for (Case_Result& 用例 : 本轮用例)
+                {
+                    if (用例.status != Case_Status::Failed)
+                        continue;
+                    const auto 命中 = 重试通过.find(用例.suite + "." + 用例.name);
+                    //重试仍失败或未执行
+                    if (命中 == 重试通过.end() || !命中->second)
+                        continue;
+                    用例.status = Case_Status::Passed;
+                    用例.不稳定 = true;
+                    --轮失败;
+                    ++轮通过;
+                    ++轮不稳定;
+
+                    //同步改判内存中最新一条同名列档
+                    std::lock_guard<std::mutex> 锁(mtx_);
+                    for (std::size_t 反序 = cases_.size(); 反序 > 0; --反序)
+                    {
+                        Case_Result& 存档 = cases_[反序 - 1];
+                        if (存档.suite == 用例.suite && 存档.name == 用例.name &&
+                            存档.status == Case_Status::Failed && !存档.不稳定)
+                        {
+                            存档.status = Case_Status::Passed;
+                            存档.不稳定 = true;
+                            break;
+                        }
+                    }
+                    line_append("[不稳定] " + 用例.suite + "." + 用例.name, 4);
+                }
+            }
         }
 
         //轮末汇总
         const auto 结束 = std::chrono::steady_clock::now();
         const int64_t 耗时 = std::chrono::duration_cast<std::chrono::milliseconds>(结束 - 开始).count();
 
-        std::lock_guard<std::mutex> 锁(mtx_);
-        elapsed_ms_ = 耗时;
-        //过滤串路径下用例清单为空，进度总数以实际结果为准
-        if (total_ == 0)
-        {
-            total_ = 轮总数;
-            completed_ = 轮总数;
-        }
         Round_Summary 轮汇总;
-        轮汇总.round = static_cast<int>(rounds_.size()) + 1;
-        轮汇总.total = 轮总数;
-        轮汇总.passed = 轮通过;
-        轮汇总.failed = 轮失败;
-        轮汇总.skipped = 轮跳过;
-        轮汇总.elapsed_ms = 耗时;
-        rounds_.push_back(轮汇总);
+        {
+            std::lock_guard<std::mutex> 锁(mtx_);
+            elapsed_ms_ = 耗时;
+            //过滤串路径下用例清单为空，进度总数以实际结果为准
+            if (total_ == 0)
+            {
+                total_ = 轮总数;
+                completed_ = 轮总数;
+            }
+            轮汇总.round = static_cast<int>(rounds_.size()) + 1;
+            轮汇总.total = 轮总数;
+            轮汇总.passed = 轮通过;
+            轮汇总.failed = 轮失败;
+            轮汇总.skipped = 轮跳过;
+            轮汇总.不稳定数 = 轮不稳定;
+            轮汇总.elapsed_ms = 耗时;
+            rounds_.push_back(轮汇总);
 
-        //有失败或包级错误即判本轮失败
-        if (轮失败 > 0 || !errors_.empty())
-            exit_code_ = 1;
-        //用户主动停止：使用独立退出码，避免被当作全绿
-        if (停止标志_.load())
-            exit_code_ = 130;
+            //有失败或包级错误即判本轮失败
+            if (轮失败 > 0 || !本轮错误.empty())
+                exit_code_ = 1;
+            //用户主动停止：使用独立退出码，避免被当作全绿
+            if (停止标志_.load())
+                exit_code_ = 130;
+        }
+
+        //—— 运行记录落盘（锁外执行磁盘与 git 读取） ——
+        运行记录 记录;
+        记录.时间 = 运行记录_当前时间();
+        记录.轮号 = 轮汇总.round;
+        记录.耗时毫秒 = 耗时;
+        记录.汇总 = 轮汇总;
+        记录.汇总.round = 轮汇总.round;
+        记录.用例 = std::move(本轮用例);
+        记录.包级错误 = std::move(本轮错误);
+        运行记录_环境采集(包表副本, 记录.环境);
+
+        std::filesystem::path 记录路径;
+        std::string 保存错误;
+        if (运行记录_保存(记录, 记录路径, 保存错误))
+        {
+            //导出同目录的 JUnit 与 HTML 报告
+            std::filesystem::path 报告基 = 记录路径;
+            报告基.replace_extension();
+            std::filesystem::path junit路径 = 报告基;
+            junit路径 += L"_junit.xml";
+            std::filesystem::path html路径 = 报告基;
+            html路径 += L"_report.html";
+            std::string 导出错误;
+            测试报告_写出JUnit(记录, junit路径, 导出错误);
+            测试报告_写出HTML(记录, html路径, 导出错误);
+        }
+        else
+        {
+            std::lock_guard<std::mutex> 锁(mtx_);
+            line_append("[记录] 保存运行记录失败：" + 保存错误, 5);
+        }
     }
 }

@@ -1408,6 +1408,13 @@ namespace 银测
         return 列表;
     }
 
+    //全部包的追踪状态快照
+    std::vector<包追踪状态> 源码追踪_包状态快照(void)
+    {
+        std::lock_guard<std::mutex> 锁(全局锁);
+        return 结果集;
+    }
+
     //查询套件状态
     bool 源码追踪_套件状态查询(const std::string& 包标识, const std::string& 套件,
         std::vector<std::string>* 变更文件)

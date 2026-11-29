@@ -75,6 +75,9 @@ namespace 银测
     //缺少基线的包标识列表
     std::vector<std::string> 源码追踪_基线缺失包列表(void);
 
+    //全部包的追踪状态快照（供界面浏览用）
+    std::vector<包追踪状态> 源码追踪_包状态快照(void);
+
     //查询套件状态（命中时返回 true，并可取变更文件）
     bool 源码追踪_套件状态查询(const std::string& 包标识, const std::string& 套件,
         std::vector<std::string>* 变更文件);

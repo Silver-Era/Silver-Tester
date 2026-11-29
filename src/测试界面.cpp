@@ -7,6 +7,8 @@
 #include "测试层级状态.h"
 //获取源码追踪状态（git 变更 → 套件可能失效）
 #include "源码追踪.h"
+//获取用例源码索引（用例自身文件 / 行号 / 行数）
+#include "用例源码索引.h"
 
 //Dear ImGui
 #include "imgui.h"
@@ -419,10 +421,365 @@ namespace 银测
             绘制光晕(列表, 光心一, 视口->Size.x * 0.42f, ImVec4(0.20f, 0.62f, 1.00f, 1.0f));
             绘制光晕(列表, 光心二, 视口->Size.x * 0.34f, ImVec4(0.48f, 0.35f, 1.00f, 1.0f));
         }
+
+        //用例源码页的套件分组（同一测试包下同名套件归为一组）
+        struct 源码分组
+        {
+            //包标识
+            std::string 包标识;
+            //套件名
+            std::string 套件;
+            //该套件下的条目序号（指向条目表）
+            std::vector<std::size_t> 条目序号;
+        };
+
+        //用例源码页的包分组（同一测试包的套件归为一组）
+        struct 源码包分组
+        {
+            //包标识
+            std::string 包标识;
+            //该包下的套件分组序号（指向分组表）
+            std::vector<std::size_t> 分组序号;
+        };
+
+        //分组是否命中关键词（包 / 套件 / 任一用例）
+        bool 源码分组命中(const std::vector<用例源码条目>& 条目表, const 源码分组& 分组,
+            const std::string& 关键词)
+        {
+            //空关键词视为命中
+            if (关键词.empty())
+                return true;
+            if (含关键词(分组.包标识, 关键词) || 含关键词(分组.套件, 关键词))
+                return true;
+            for (std::size_t 序号 : 分组.条目序号)
+            {
+                if (含关键词(条目表[序号].用例, 关键词))
+                    return true;
+            }
+            return false;
+        }
+
+        //用例源码页：左侧用例清单，右侧用例函数体（带原始行号）
+        void 用例源码页绘制(void)
+        {
+            //—— 页面持有状态（跨帧保持） ——
+            //搜索缓冲
+            static char 搜索缓冲[128] = "";
+            //选中的条目序号（-1 表示未选中）
+            static int 选中条目 = -1;
+            //分组缓存所属快照（换快照时重建分组）
+            static const void* 已分组快照 = nullptr;
+            //分组缓存
+            static std::vector<源码分组> 分组表;
+            //包分组缓存
+            static std::vector<源码包分组> 包分组表;
+            //代码缓存所属用例与内容
+            static std::string 已读条目;
+            static std::vector<std::string> 代码行表;
+            static bool 代码读取成功 = false;
+
+            //取条目表快照（未扫描完成时为空表）
+            const 用例源码条目表 快照 = 用例源码索引_快照();
+            static const std::vector<用例源码条目> 空条目表;
+            const std::vector<用例源码条目>& 条目表 = 快照 ? *快照 : 空条目表;
+
+            //快照变化时重建分组（条目表已按包 / 套件 / 用例排序）
+            if (快照.get() != 已分组快照)
+            {
+                分组表.clear();
+                包分组表.clear();
+                已分组快照 = 快照.get();
+                for (std::size_t 序号 = 0; 序号 < 条目表.size(); ++序号)
+                {
+                    const 用例源码条目& 条目 = 条目表[序号];
+                    //包或套件变化时新起一组
+                    if (分组表.empty() || 分组表.back().包标识 != 条目.包标识 ||
+                        分组表.back().套件 != 条目.套件)
+                    {
+                        源码分组 分组;
+                        分组.包标识 = 条目.包标识;
+                        分组.套件 = 条目.套件;
+                        分组表.push_back(std::move(分组));
+                    }
+                    分组表.back().条目序号.push_back(序号);
+                    //包变化时新起一个包分组
+                    if (包分组表.empty() || 包分组表.back().包标识 != 条目.包标识)
+                    {
+                        源码包分组 包分组;
+                        包分组.包标识 = 条目.包标识;
+                        包分组表.push_back(std::move(包分组));
+                    }
+                    包分组表.back().分组序号.push_back(分组表.size() - 1);
+                }
+                //重扫后旧选中可能越界
+                if (选中条目 >= static_cast<int>(条目表.size()))
+                    选中条目 = -1;
+                //强制重读代码
+                已读条目.clear();
+            }
+            //首次进入或重扫后默认选中首条，避免右侧空白
+            if (选中条目 < 0 && !条目表.empty())
+                选中条目 = 0;
+
+            //统计总行数与最长用例
+            std::size_t 总行数 = 0;
+            int 最长行数 = 0;
+            for (const 用例源码条目& 条目 : 条目表)
+            {
+                总行数 += static_cast<std::size_t>((std::max)(条目.行数, 0));
+                最长行数 = (std::max)(最长行数, 条目.行数);
+            }
+
+            //顶部：扫描状态 + 统计 + 刷新
+            if (ImGui::Button("重新扫描"))
+                用例源码索引_重新扫描_异步();
+            ImGui::SameLine();
+            if (用例源码索引_是否扫描中())
+                ImGui::TextColored(主色, "后台扫描中…");
+            else
+                ImGui::TextColored(次要色, "用例 %zu 个 · 合计 %zu 行 · 最长 %d 行",
+                    条目表.size(), 总行数, 最长行数);
+            ImGui::Spacing();
+
+            //主体两栏：左清单 / 右代码
+            const float 栏间距 = 10.0f;
+            const float 主体宽度 = ImGui::GetContentRegionAvail().x;
+            const float 左栏宽 = (std::clamp)(主体宽度 * 0.34f, 320.0f, 560.0f);
+            const float 右栏宽 = (std::max)(主体宽度 - 左栏宽 - 栏间距, 300.0f);
+
+            卡片样式压入();
+            ImGui::BeginChild("##用例清单", ImVec2(左栏宽, 0.0f), ImGuiChildFlags_Borders);
+            {
+                卡片标题("用例清单", "只统计用例自身代码");
+                ImGui::SetNextItemWidth(-1.0f);
+                ImGui::InputTextWithHint("##用例搜索", "搜索测试包 / 套件 / 用例…",
+                    搜索缓冲, sizeof(搜索缓冲));
+                ImGui::TextColored(次要色, "选中条目后在右侧查看函数体");
+                ImGui::Separator();
+
+                ImGui::BeginChild("##用例树", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+                {
+                    const std::string 关键词 = 搜索缓冲;
+                    for (const 源码包分组& 包分组 : 包分组表)
+                    {
+                        //包内没有任何命中套件则整包跳过
+                        bool 包命中 = false;
+                        for (std::size_t 组序号 : 包分组.分组序号)
+                        {
+                            if (源码分组命中(条目表, 分组表[组序号], 关键词))
+                            {
+                                包命中 = true;
+                                break;
+                            }
+                        }
+                        if (!包命中)
+                            continue;
+
+                        ImGui::PushID(包分组.包标识.c_str());
+                        //包节点（默认展开）
+                        const bool 包展开 = ImGui::TreeNodeEx("##包",
+                            ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen,
+                            "测试包 %s", 包分组.包标识.c_str());
+                        if (包展开)
+                        {
+                            for (std::size_t 组序号 : 包分组.分组序号)
+                            {
+                                const 源码分组& 分组 = 分组表[组序号];
+                                //整组未命中则跳过
+                                if (!源码分组命中(条目表, 分组, 关键词))
+                                    continue;
+                                ImGui::PushID(分组.套件.c_str());
+                                //套件节点（默认展开）
+                                const bool 套件展开 = ImGui::TreeNodeEx("##套件",
+                                    ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen,
+                                    "%s（%zu）", 分组.套件.c_str(), 分组.条目序号.size());
+                                if (套件展开)
+                                {
+                                    for (std::size_t 序号 : 分组.条目序号)
+                                    {
+                                        const 用例源码条目& 条目 = 条目表[序号];
+                                        //用例与组名均未命中则隐藏
+                                        if (!含关键词(分组.包标识, 关键词) &&
+                                            !含关键词(分组.套件, 关键词) &&
+                                            !含关键词(条目.用例, 关键词))
+                                            continue;
+                                        ImGui::PushID(static_cast<int>(序号));
+                                        const std::string 标签 = 条目.用例 + "  (" +
+                                            std::to_string(条目.行数) + " 行)";
+                                        if (ImGui::Selectable(标签.c_str(),
+                                            选中条目 == static_cast<int>(序号)))
+                                            选中条目 = static_cast<int>(序号);
+                                        ImGui::PopID();
+                                    }
+                                    ImGui::TreePop();
+                                }
+                                ImGui::PopID();
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::EndChild();
+            }
+            ImGui::EndChild();
+            卡片样式弹出();
+
+            ImGui::SameLine(0.0f, 栏间距);
+
+            //右侧：选中用例的函数体
+            卡片样式压入();
+            ImGui::BeginChild("##用例代码", ImVec2(右栏宽, 0.0f), ImGuiChildFlags_Borders);
+            {
+                //未选中任何用例
+                if (选中条目 < 0)
+                {
+                    卡片标题("用例源码");
+                    ImGui::TextColored(次要色, "在左侧选择一个用例，查看它的函数体与行数");
+                }
+                else
+                {
+                    const 用例源码条目& 条目 = 条目表[static_cast<std::size_t>(选中条目)];
+                    卡片标题(条目.用例.c_str(), 条目.套件.c_str());
+                    ImGui::TextColored(次要色, "文件 %s · 第 %d–%d 行 · 共 %d 行 · 宏 %s",
+                        条目.显示路径.c_str(), 条目.起始行, 条目.结束行,
+                        条目.行数, 条目.宏名.c_str());
+                    ImGui::Separator();
+
+                    //换用例（或换文件）时重读代码
+                    const std::string 条目键 = 条目.显示路径 + "|" + 条目.用例 +
+                        "|" + std::to_string(条目.起始行);
+                    if (已读条目 != 条目键)
+                    {
+                        已读条目 = 条目键;
+                        代码读取成功 = 用例源码_文件读取(条目.文件路径, 代码行表);
+                    }
+                    //读取失败提示
+                    if (!代码读取成功)
+                        ImGui::TextColored(失败色, "源码文件读取失败：%s", 条目.显示路径.c_str());
+                    else
+                    {
+                        ImGui::BeginChild("##代码滚动", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+                        for (int 行号 = 条目.起始行; 行号 <= 条目.结束行; ++行号)
+                        {
+                            //文件行数不足（扫描后文件被改动）时跳过
+                            if (行号 < 1 || 行号 > static_cast<int>(代码行表.size()))
+                                continue;
+                            ImGui::TextColored(次要色, "%5d", 行号);
+                            ImGui::SameLine(0.0f, 10.0f);
+                            ImGui::TextUnformatted(
+                                代码行表[static_cast<std::size_t>(行号 - 1)].c_str());
+                        }
+                        ImGui::EndChild();
+                    }
+                }
+            }
+            ImGui::EndChild();
+            卡片样式弹出();
+        }
+
+        //源码追踪页：各测试包关联实现源码的变更状态
+        void 源码追踪页绘制(void)
+        {
+            //—— 页面持有状态（跨帧保持） ——
+            //包状态缓存（避免每帧拷贝全部套件表）
+            static std::vector<包追踪状态> 包状态表;
+            //是否已取过状态
+            static bool 已取状态 = false;
+            //上一帧是否扫描中（用于识别扫描完成）
+            static bool 上次扫描中 = false;
+
+            const bool 扫描中 = 源码追踪_是否扫描中();
+            //首次进入或扫描刚结束时取一次状态快照
+            if (!已取状态 || (上次扫描中 && !扫描中))
+            {
+                包状态表 = 源码追踪_包状态快照();
+                已取状态 = true;
+            }
+            上次扫描中 = 扫描中;
+
+            //顶部：摘要 + 刷新
+            if (ImGui::Button("重新扫描"))
+            {
+                源码追踪_重新扫描_异步();
+                已取状态 = false;
+            }
+            ImGui::SameLine();
+            //扫描中优先提示
+            if (扫描中)
+                ImGui::TextColored(主色, "后台扫描中…");
+            else if (!源码追踪_已启用())
+                ImGui::TextColored(次要色, "未启用源码追踪（测试包未配置源码根或测试源码目录）");
+            else
+                ImGui::TextColored(次要色, "失效套件 %zu · 失效包 %zu · 无基线包 %zu",
+                    源码追踪_失效套件数(), 源码追踪_失效包数(), 源码追踪_基线缺失包数());
+            ImGui::TextColored(次要色,
+                "本页追踪各套件依赖的实现源码是否变更；用例自身代码行数见「用例源码」页");
+            ImGui::Separator();
+
+            //包列表
+            ImGui::BeginChild("##追踪包列表", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+            {
+                if (包状态表.empty())
+                    ImGui::TextColored(次要色, "尚无追踪结果");
+                for (const 包追踪状态& 包状态 : 包状态表)
+                {
+                    //失效套件计数
+                    std::size_t 失效套件 = 0;
+                    for (const auto& 项 : 包状态.套件表)
+                    {
+                        if (项.second.可能失效)
+                            ++失效套件;
+                    }
+
+                    //包标题：启用 / 基线 / 失效标记
+                    std::string 标题 = 包状态.包标识;
+                    if (!包状态.已启用)
+                        标题 += "（未启用追踪）";
+                    if (包状态.基线缺失)
+                        标题 += "  [无基线]";
+                    if (包状态.包级失效)
+                        标题 += "  [包级源码变更]";
+                    if (失效套件 > 0)
+                        标题 += "  [" + std::to_string(失效套件) + " 个套件变更]";
+
+                    ImGui::PushID(包状态.包标识.c_str());
+                    if (ImGui::CollapsingHeader(标题.c_str()))
+                    {
+                        //追踪错误
+                        for (const std::string& 错误 : 包状态.错误)
+                            ImGui::TextColored(失败色, "  %s", 错误.c_str());
+                        //包级兜底变更
+                        if (包状态.包级失效)
+                        {
+                            ImGui::TextColored(跳过色, "  包级变更文件：");
+                            for (const std::string& 文件 : 包状态.包级变更)
+                                ImGui::BulletText("%s", 文件.c_str());
+                        }
+                        //失效套件与各自变更文件
+                        bool 有失效 = false;
+                        for (const auto& 项 : 包状态.套件表)
+                        {
+                            if (!项.second.可能失效)
+                                continue;
+                            有失效 = true;
+                            ImGui::TextColored(跳过色, "  套件 %s", 项.first.c_str());
+                            for (const std::string& 文件 : 项.second.变更文件)
+                                ImGui::BulletText("%s", 文件.c_str());
+                        }
+                        //包级与套件均无变更
+                        if (!有失效 && !包状态.包级失效 && 包状态.错误.empty())
+                            ImGui::TextColored(成功色, "  关联源码无变更");
+                    }
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndChild();
+        }
     }
 
-    //测试操作界面绘制
-    void 测试界面_绘制(Test_Runner& runner, Test_Selection_Model& model, bool& exit_requested,
+    //测试执行页（原单页主体：选择树 / 运行控制 / 结果 / 详情 / 输出镜像）
+    void 测试执行页绘制(Test_Runner& runner, Test_Selection_Model& model,
         const Ui_Runtime_Stats* 运行状态)
     {
         //—— 界面持有状态（跨帧保持） ——
@@ -440,13 +797,6 @@ namespace 银测
         static bool 层级状态已读 = false;
         //是否已按不可用层级做过默认隔离（整层取消勾选）
         static bool 不可用已隔离 = false;
-
-        //基线更新后自动刷新源码追踪结果（后台，不阻塞界面）
-        if (源码追踪_消费待刷新())
-            源码追踪_重新扫描_异步();
-
-        //背景：四角渐变 + 漂移光晕（每帧重绘）
-        绘制渐变背景();
 
         //每帧取只读快照
         std::vector<Case_Result> 用例表;
@@ -509,20 +859,14 @@ namespace 银测
             }
         }
 
-        //—— 顶部：品牌 + 状态 + 进度 ——
+        //—— 顶部：状态 + 进度 ——
         if (ImGui::BeginTable("##顶栏", 2, ImGuiTableFlags_SizingStretchProp))
         {
-            ImGui::TableSetupColumn("##品牌", ImGuiTableColumnFlags_WidthStretch, 0.50f);
-            ImGui::TableSetupColumn("##状态", ImGuiTableColumnFlags_WidthStretch, 0.50f);
+            ImGui::TableSetupColumn("##状态", ImGuiTableColumnFlags_WidthStretch, 0.32f);
+            ImGui::TableSetupColumn("##进度", ImGuiTableColumnFlags_WidthStretch, 0.68f);
             ImGui::TableNextRow();
 
             ImGui::TableSetColumnIndex(0);
-            字号压入(28.0f);
-            ImGui::TextColored(正文色, "白银纪元 · 测试控制台");
-            ImGui::PopFont();
-            ImGui::TextColored(次要色, "分层测试 / 多轮回归 / 实时结果");
-
-            ImGui::TableSetColumnIndex(1);
             //运行状态胶囊
             ImGui::BeginGroup();
             状态胶囊(runner.is_running() ? "运行中" : "空闲", runner.is_running() ? 主色 : 次要色);
@@ -530,6 +874,7 @@ namespace 银测
             ImGui::TextColored(次要色, "已推进 %llu 帧", static_cast<unsigned long long>(运行状态 ? 运行状态->frames : 0u));
             ImGui::EndGroup();
 
+            ImGui::TableSetColumnIndex(1);
             //进度条与计数
             const float 进度 = 总数 > 0 ? static_cast<float>(已完成) / static_cast<float>(总数) : 0.0f;
             const std::string 进度文本 = (总数 == 0 && 已完成 == 0)
@@ -583,9 +928,6 @@ namespace 银测
         if (ImGui::Button("停止"))
             runner.request_stop();
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("退出界面"))
-            exit_requested = true;
         ImGui::SameLine();
         ImGui::TextColored(次要色, "Enter 运行 / Esc 退出");
 
@@ -890,7 +1232,7 @@ namespace 银测
                 运行状态->post_stages);
         }
 
-        //—— 键盘快捷键 ——
+        //—— 键盘快捷键：回车等同于「运行选中」 ——
         ImGuiIO& io = ImGui::GetIO();
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Enter))
         {
@@ -900,6 +1242,62 @@ namespace 银测
             else
                 运行提示 = "未选择任何用例：请勾选套件，或右键套件选「只选此项」";
         }
+    }
+
+    //测试操作界面绘制（多页面壳：顶栏 + 页签）
+    void 测试界面_绘制(Test_Runner& runner, Test_Selection_Model& model, bool& exit_requested,
+        const Ui_Runtime_Stats* 运行状态)
+    {
+        //基线更新后自动刷新源码追踪结果（后台，不阻塞界面）
+        if (源码追踪_消费待刷新())
+            源码追踪_重新扫描_异步();
+
+        //背景：四角渐变 + 漂移光晕（每帧重绘）
+        绘制渐变背景();
+
+        //—— 顶栏：品牌 + 退出 ——
+        if (ImGui::BeginTable("##顶栏品牌", 2, ImGuiTableFlags_SizingStretchProp))
+        {
+            ImGui::TableSetupColumn("##品牌", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("##操作", ImGuiTableColumnFlags_WidthFixed, 220.0f);
+            ImGui::TableNextRow();
+
+            ImGui::TableSetColumnIndex(0);
+            字号压入(26.0f);
+            ImGui::TextColored(正文色, "白银纪元 · 测试控制台");
+            ImGui::PopFont();
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::TextColored(次要色, "分层测试 / 用例源码 / 源码追踪");
+
+            ImGui::TableSetColumnIndex(1);
+            if (ImGui::Button("退出界面"))
+                exit_requested = true;
+            ImGui::SameLine();
+            ImGui::TextColored(次要色, "Esc 退出");
+            ImGui::EndTable();
+        }
+
+        //—— 页签：测试执行 / 用例源码 / 源码追踪 ——
+        if (ImGui::BeginTabBar("##页面页签", ImGuiTabBarFlags_None))
+        {
+            if (ImGui::BeginTabItem("测试执行"))
+            {
+                测试执行页绘制(runner, model, 运行状态);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("用例源码"))
+            {
+                用例源码页绘制();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("源码追踪"))
+            {
+                源码追踪页绘制();
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+
         //退出键只在按下沿生效（repeat=false），按住 Esc 不会逐帧退出
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             exit_requested = true;

@@ -7,6 +7,7 @@
 #include "测试运行器.h"
 #include "测试选择模型.h"
 #include "源码追踪.h"
+#include "用例源码索引.h"
 #include "退出等待判定.h"
 
 #include "nlohmann/json.hpp"
@@ -542,6 +543,11 @@ namespace 银测
                 源码追踪_扫描_异步(追踪包集);
             else
                 源码追踪_扫描(追踪包集);
+
+            //用例源码索引：图形模式同样放后台，控制台模式无需索引
+            const bool 需要用例源码 = 选项值.运行 && 选项值.选择器 == "window";
+            if (需要用例源码)
+                用例源码索引_扫描_异步(追踪包集);
 
             //表头
             std::printf("SilverTester · 测试编排平台\n");

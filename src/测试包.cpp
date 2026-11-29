@@ -125,6 +125,40 @@ namespace 银测
             }
         }
 
+        //源码追踪配置
+        const std::string 源码仓库 = 字段_字符串(根, "source_repo", "");
+        输出.源码仓库 = 源码仓库.empty()
+            ? std::filesystem::path()
+            : 相对路径_解析(清单目录, 源码仓库);
+        const std::string 测试源码 = 字段_字符串(根, "tests_src", "");
+        输出.测试源码目录 = 测试源码.empty()
+            ? std::filesystem::path()
+            : 相对路径_解析(清单目录, 测试源码);
+        const std::string 追踪清单 = 字段_字符串(根, "track", "");
+        输出.追踪清单 = 追踪清单.empty()
+            ? std::filesystem::path()
+            : 相对路径_解析(清单目录, 追踪清单);
+
+        //源码根（仓库相对路径，统一为正斜杠）
+        输出.源码根集.clear();
+        const auto 源码根字段 = 根.find("source_roots");
+        if (源码根字段 != 根.end() && 源码根字段->is_array())
+        {
+            for (const auto& 项 : *源码根字段)
+            {
+                //只收字符串
+                if (!项.is_string())
+                    continue;
+                std::string 路径 = 项.get<std::string>();
+                std::replace(路径.begin(), 路径.end(), '\\', '/');
+                //去掉开头的 ./
+                while (路径.rfind("./", 0) == 0)
+                    路径.erase(0, 2);
+                if (!路径.empty())
+                    输出.源码根集.push_back(std::move(路径));
+            }
+        }
+
         //可执行文件必须存在
         std::error_code 错误码;
         if (!std::filesystem::is_regular_file(输出.可执行文件, 错误码))
@@ -153,6 +187,11 @@ namespace 银测
         {
             //只收 .json 文件
             if (!项.is_regular_file() || 项.path().extension() != ".json")
+                continue;
+            //追踪清单不是测试包清单，跳过
+            const std::wstring 文件名 = 项.path().filename().wstring();
+            if (文件名.size() >= 11 &&
+                文件名.compare(文件名.size() - 11, 11, L".track.json") == 0)
                 continue;
             清单集.push_back(项.path());
         }

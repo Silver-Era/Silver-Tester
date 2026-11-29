@@ -6,6 +6,7 @@
 #include "测试层级状态.h"
 #include "测试运行器.h"
 #include "测试选择模型.h"
+#include "源码追踪.h"
 #include "退出等待判定.h"
 
 #include "nlohmann/json.hpp"
@@ -365,6 +366,10 @@ namespace 银测
             运行器.packages_set(std::move(运行包集), 选项值.详细);
             运行器.poll_on_caller();
 
+            //整轮无失败时刷新源码追踪基线
+            if (运行器.last_exit_code() == 0)
+                源码追踪_基线更新(运行器.green_packages_snapshot());
+
             //汇总
             std::vector<Round_Summary> 轮次集;
             运行器.rounds_snapshot(轮次集);
@@ -527,9 +532,36 @@ namespace 银测
             Test_Selection_Model 模型;
             模型.suite_tree_build(建树来源);
 
+            //源码追踪：只对可列举的测试包建立配置
+            std::vector<测试包> 追踪包集;
+            for (const 运行包& 项 : 运行包集)
+                追踪包集.push_back(项.包);
+            源码追踪_扫描(追踪包集);
+
             //表头
             std::printf("SilverTester · 测试编排平台\n");
             std::printf("测试包目录：%s\n\n", 编码_路径到utf8(选项值.包目录).c_str());
+
+            //源码追踪摘要
+            if (源码追踪_已启用())
+            {
+                const std::size_t 失效套件数 = 源码追踪_失效套件数();
+                const std::size_t 失效包数 = 源码追踪_失效包数();
+                if (失效套件数 > 0 || 失效包数 > 0)
+                {
+                    std::printf("源码追踪：%zu 个套件、%zu 个测试包关联源码已变更（可能失效）\n\n",
+                        失效套件数, 失效包数);
+                }
+                else
+                {
+                    const std::size_t 缺失包数 = 源码追踪_基线缺失包数();
+                    if (缺失包数 > 0)
+                        std::printf("源码追踪：已启用，%zu 个包尚无基线（成功运行后建立）\n\n",
+                            缺失包数);
+                    else
+                        std::printf("源码追踪：已启用，未发现源码变更\n\n");
+                }
+            }
 
             //分派动作
             int 退出码 = 0;

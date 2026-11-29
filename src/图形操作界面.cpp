@@ -2,6 +2,7 @@
 #include "图形操作界面.h"
 
 #include "测试界面.h"
+#include "源码追踪.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -754,7 +755,15 @@ namespace 银测
 
             //运行器后台执行：请求运行后拉起线程，跑完回收
             if (运行器.is_running() && !执行线程.joinable())
-                执行线程 = std::thread([&运行器]() { 运行器.poll_on_caller(); });
+            {
+                执行线程 = std::thread([&运行器]()
+                {
+                    运行器.poll_on_caller();
+                    //整轮无失败时刷新源码追踪基线
+                    if (运行器.last_exit_code() == 0)
+                        源码追踪_基线更新(运行器.green_packages_snapshot());
+                });
+            }
             if (!运行器.is_running() && 执行线程.joinable())
                 执行线程.join();
 

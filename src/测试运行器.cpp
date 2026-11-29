@@ -329,6 +329,12 @@ namespace 银测
         return errors_;
     }
 
+    std::vector<std::string> Test_Runner::green_packages_snapshot(void) const
+    {
+        std::lock_guard<std::mutex> 锁(mtx_);
+        return green_packages_;
+    }
+
     void Test_Runner::line_append(const std::string& text, int level)
     {
         //超出上限丢弃最旧
@@ -361,6 +367,7 @@ namespace 银测
             completed_ = 0;
             total_ = static_cast<int>(cases.size());
             exit_code_ = 0;
+            green_packages_.clear();
         }
 
         //逐包执行
@@ -398,6 +405,9 @@ namespace 银测
 
             line_append("[" + 运行项.包.标识 + "] " + 运行项.包.名称, 0);
 
+            //本包失败计数（用于基线更新）
+            int 本包失败 = 0;
+
             //逐条结果入库
             for (const auto& 单项 : 结果集)
             {
@@ -408,7 +418,10 @@ namespace 银测
 
                 //状态映射
                 if (单项.状态 == 用例状态::失败)
+                {
                     结果.status = Case_Status::Failed;
+                    ++本包失败;
+                }
                 else if (单项.状态 == 用例状态::跳过)
                     结果.status = Case_Status::Skipped;
                 else
@@ -440,6 +453,10 @@ namespace 银测
                     line_append("[ 跳过 ] " + 结果.suite + "." + 结果.name, 4);
                 }
             }
+
+            //整包无失败且有用例，记为可更新基线的成功包
+            if (!结果集.empty() && 本包失败 == 0)
+                green_packages_.push_back(运行项.包.标识);
         }
 
         //轮末汇总

@@ -91,6 +91,8 @@ namespace 银测
         void output_tail(std::vector<Output_Line>& lines_out, int max_count) const;
         //取包级错误（超时 / 崩溃 / 无法启动）
         std::vector<std::string> errors_snapshot(void) const;
+        //取本轮回合中无失败、无包级错误的包标识
+        std::vector<std::string> green_packages_snapshot(void) const;
 
     private:
         //执行一轮
@@ -129,6 +131,8 @@ namespace 银测
         std::vector<Output_Line> output_;
         //包级错误
         std::vector<std::string> errors_;
+        //本轮回合成功的包标识
+        std::vector<std::string> green_packages_;
         //上一轮耗时（毫秒）
         int64_t elapsed_ms_ = 0;
     };

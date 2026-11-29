@@ -106,6 +106,7 @@ add_executable(SilverTester
     src/进程执行.cpp
     src/结果解析.cpp
     src/测试运行器.cpp
+    src/源码追踪.cpp
     src/测试界面.cpp
     src/图形操作界面.cpp
 )

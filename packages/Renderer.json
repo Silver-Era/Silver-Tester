@@ -5,5 +5,13 @@
   "working_directory": "../../SilverEngine/Engine/EngineRenderer/tests",
   "timeout_ms": 1800000,
   "needs_gpu": true,
-  "args": []
+  "args": [],
+  "source_repo": "../../SilverEngine",
+  "tests_src": "../../SilverEngine/Engine/EngineRenderer/tests/src",
+  "source_roots": [
+    "Engine/EngineRenderer/src/",
+    "Engine/EngineRenderer/common/",
+    "Engine/EngineRenderer/shaders/",
+    "Engine/EngineRenderer/assets/"
+  ]
 }

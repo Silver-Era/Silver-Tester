@@ -5,6 +5,8 @@
 #include "测试运行器.h"
 //获取测试层级状态（按测试包判断可用性）
 #include "测试层级状态.h"
+//获取源码追踪状态（git 变更 → 套件可能失效）
+#include "源码追踪.h"
 
 //Dear ImGui
 #include "imgui.h"
@@ -231,13 +233,31 @@ namespace 银测
                 if (用例.checked)
                     ++套件已选;
             }
-            const std::string 节点标签 = 套件.name + "（" + std::to_string(套件已选)
+            std::string 节点标签 = 套件.name + "（" + std::to_string(套件已选)
                 + "/" + std::to_string(套件.case_list.size()) + "）";
+            //源码追踪：关联源码变更的套件整行标黄
+            std::vector<std::string> 变更文件;
+            const bool 源码变更 = 源码追踪_套件状态查询(套件.package, 套件.name, &变更文件);
+            if (源码变更)
+                节点标签 += "  [源码变更]";
             //展开态由模型持有
             ImGui::SetNextItemOpen(模型.suite_expanded(套件序号), ImGuiCond_Always);
+            if (源码变更)
+                ImGui::PushStyleColor(ImGuiCol_Text, 跳过色);
             const bool 展开 = ImGui::TreeNodeEx("##节点",
                 ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth,
                 "%s", 节点标签.c_str());
+            if (源码变更)
+                ImGui::PopStyleColor();
+            //悬停展示变更文件
+            if (源码变更 && ImGui::IsItemHovered())
+            {
+                ImGui::BeginTooltip();
+                ImGui::TextUnformatted("关联源码已变更，用例可能失效：");
+                for (std::size_t 序号 = 0; 序号 < 变更文件.size() && 序号 < 8; ++序号)
+                    ImGui::BulletText("%s", 变更文件[序号].c_str());
+                ImGui::EndTooltip();
+            }
             //右键菜单：默认全部勾选时「点复选框」是取消，故提供显式的只选 / 全选 / 清空
             if (ImGui::BeginPopupContextItem("##套件菜单"))
             {
@@ -304,11 +324,11 @@ namespace 银测
                 模型.layer_check_only(层级);
                 运行提示.clear();
             }
-            //待更新徽标与原因（仅隔离区显示）
+            //不可用徽标与原因（仅隔离区显示）
             if (隔离 && 状态 != nullptr)
             {
                 ImGui::SameLine(0.0f, 8.0f);
-                状态胶囊("待更新", 失败色);
+                状态胶囊("不可用", 失败色);
                 for (const std::string& 原因 : 状态->reasons)
                     ImGui::TextColored(次要色, "    %s", 原因.c_str());
             }
@@ -383,12 +403,16 @@ namespace 银测
         static bool 只看失败 = false;
         //输出面板自动滚动
         static bool 自动滚动 = true;
-        //层级版本状态（首次进入界面时读取；「重新检测」按钮可刷新）
+        //层级可用状态（首次进入界面时读取；「重新检测」按钮可刷新）
         static std::vector<Layer_Version_State> 层级状态;
         //层级状态是否已读取
         static bool 层级状态已读 = false;
-        //是否已按待更新层级做过默认隔离（整层取消勾选）
-        static bool 待更新已隔离 = false;
+        //是否已按不可用层级做过默认隔离（整层取消勾选）
+        static bool 不可用已隔离 = false;
+
+        //基线更新后自动刷新源码追踪结果
+        if (源码追踪_消费待刷新())
+            源码追踪_重新扫描();
 
         //背景：四角渐变 + 漂移光晕（每帧重绘）
         绘制渐变背景();
@@ -404,12 +428,12 @@ namespace 银测
         int 总数 = 0;
         runner.progress_get(已完成, 总数);
 
-        //层级版本状态：首次进入（或点「重新检测」后）读取；首次读到待更新层级时默认整层取消勾选
+        //层级可用状态：首次进入（或点「重新检测」后）读取；首次读到不可用层级时默认整层取消勾选
         if (!层级状态已读)
         {
             层级状态 = layer_version_states_get();
             层级状态已读 = true;
-            if (!待更新已隔离)
+            if (!不可用已隔离)
             {
                 for (const Layer_Version_State& 状态 : 层级状态)
                 {
@@ -417,15 +441,15 @@ namespace 银测
                         continue;
                     model.layer_check_set(static_cast<std::size_t>(状态.layer), false);
                 }
-                待更新已隔离 = true;
+                不可用已隔离 = true;
             }
         }
-        //待更新层级数（顶部提示与左栏隔离区共用）
-        int 待更新层数 = 0;
+        //不可用层级数（顶部提示与左栏隔离区共用）
+        int 不可用层数 = 0;
         for (const Layer_Version_State& 状态 : 层级状态)
         {
             if (状态.outdated)
-                ++待更新层数;
+                ++不可用层数;
         }
 
         //统计当前快照中的状态计数
@@ -540,11 +564,30 @@ namespace 银测
         else if (!运行提示.empty())
             ImGui::TextColored(失败色, "%s", 运行提示.c_str());
 
-        //层级版本提示：下层库已更新但该层测试库未重建时，常驻提醒
-        if (待更新层数 > 0)
-            ImGui::TextColored(跳过色,
-                "提示：%d 个测试层级的下层库已更新，已在左栏隔离；重建对应子工程后点「重新检测」",
-                待更新层数);
+        //测试包状态提示：缺失或列举失败时，常驻提醒
+        if (不可用层数 > 0)
+            ImGui::TextColored(失败色,
+                "提示：%d 个测试层级不可用（测试包缺失或列举失败），已在左栏隔离；重建对应测试工程后点「重新检测」",
+                不可用层数);
+
+        //源码追踪提示：git 基线之后关联源码发生变更
+        if (源码追踪_已启用())
+        {
+            const std::size_t 失效套件数 = 源码追踪_失效套件数();
+            const std::size_t 失效包数 = 源码追踪_失效包数();
+            if (失效套件数 > 0 || 失效包数 > 0)
+                ImGui::TextColored(跳过色,
+                    "提示：%zu 个套件、%zu 个测试包的关联源码已变更，已在左栏标记「源码变更」；点「重新检测」刷新",
+                    失效套件数, 失效包数);
+            else
+            {
+                const std::size_t 缺失包数 = 源码追踪_基线缺失包数();
+                if (缺失包数 > 0)
+                    ImGui::TextColored(次要色,
+                        "源码追踪已启用：%zu 个包尚无基线，成功运行后建立",
+                        缺失包数);
+            }
+        }
 
         //—— 主体：左选择树 / 中结果 / 右详情 ——
         const float 底部控制台高 = 178.0f;
@@ -580,9 +623,10 @@ namespace 银测
                 ImGui::SameLine();
                 if (ImGui::Button("重新检测"))
                 {
-                    //重读各层级构建记录，并允许再次按待更新层级做默认隔离
+                    //重读各层级可用状态，并刷新源码追踪
                     层级状态已读 = false;
-                    待更新已隔离 = false;
+                    不可用已隔离 = false;
+                    源码追踪_重新扫描();
                 }
                 ImGui::SetNextItemWidth(-1.0f);
                 ImGui::InputTextWithHint("##搜索", "搜索模块或用例名…", 搜索缓冲, sizeof(搜索缓冲));
@@ -596,10 +640,10 @@ namespace 银测
                 {
                     const std::string 关键词 = 搜索缓冲;
 
-                    //待更新层级：单独置顶隔离（下层库已更新，但该层测试库尚未重建）
-                    if (待更新层数 > 0)
+                    //不可用层级：单独置顶隔离（测试包缺失或列举失败）
+                    if (不可用层数 > 0)
                     {
-                        ImGui::TextColored(失败色, "待更新层级（已默认隔离，重建后再跑）");
+                        ImGui::TextColored(失败色, "不可用层级（已默认隔离，重建后再跑）");
                         ImGui::TextColored(次要色, "重建步骤：cmake --build <子工程>/out/build/x64-%s",
                             current_config_name());
                         for (const Layer_Version_State& 状态 : 层级状态)

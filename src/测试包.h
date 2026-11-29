@@ -26,6 +26,14 @@ namespace 银测
         bool 需要显卡 = false;
         //追加到测试包命令行的固定参数
         std::vector<std::string> 附加参数;
+        //源码仓库根（空表示由工作目录向上推导）
+        std::filesystem::path 源码仓库;
+        //源码根（仓库相对路径，层级兜底追踪用）
+        std::vector<std::string> 源码根集;
+        //测试源码目录（为空表示只做层级兜底）
+        std::filesystem::path 测试源码目录;
+        //可选追踪覆写清单
+        std::filesystem::path 追踪清单;
         //清单文件自身路径
         std::filesystem::path 清单路径;
     };

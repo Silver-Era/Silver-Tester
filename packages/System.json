@@ -5,5 +5,11 @@
   "working_directory": "../../SilverEngine/Engine/EngineSystem/tests",
   "timeout_ms": 900000,
   "needs_gpu": false,
-  "args": []
+  "args": [],
+  "source_repo": "../../SilverEngine",
+  "tests_src": "../../SilverEngine/Engine/EngineSystem/tests/src",
+  "source_roots": [
+    "Engine/EngineSystem/src/",
+    "Engine/EngineSystem/common/"
+  ]
 }

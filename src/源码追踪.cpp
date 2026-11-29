@@ -56,8 +56,12 @@ namespace 银测
             std::unordered_map<std::string, std::vector<std::string>> 套件源码;
             //全部关联源码
             std::vector<std::string> 全部源码;
-            //全局依赖（构建文件等）
+            //全局依赖（显式补充的构建文件等）
             std::vector<std::string> 全局依赖;
+            //全局排除（路径 / 通配）
+            std::vector<std::string> 全局排除;
+            //套件专属排除
+            std::unordered_map<std::string, std::vector<std::string>> 套件排除;
             //是否已有基线
             bool 有基线 = false;
             //基线提交
@@ -560,6 +564,27 @@ namespace 银测
                 合并套件源码(配置, 套件, 源码集);
         }
 
+        //把一组排除模式加入指定套件
+        void 套件排除加入(包追踪配置& 配置, const std::vector<std::string>& 套件集,
+            const std::vector<std::string>& 排除集)
+        {
+            //没有排除项直接结束
+            if (排除集.empty())
+                return;
+            for (const std::string& 套件 : 套件集)
+            {
+                std::vector<std::string>& 目标 = 配置.套件排除[套件];
+                std::unordered_set<std::string> 已知;
+                for (const std::string& 项 : 目标)
+                    已知.insert(规范化(项));
+                for (const std::string& 项 : 排除集)
+                {
+                    if (已知.insert(规范化(项)).second)
+                        目标.push_back(项);
+                }
+            }
+        }
+
         //应用追踪覆写清单
         void 覆写应用(包追踪配置& 配置)
         {
@@ -608,6 +633,21 @@ namespace 银测
                 }
             }
 
+            //全局黑名单
+            const auto 全局排除字段 = 根.find("global_exclude");
+            if (全局排除字段 != 根.end() && 全局排除字段->is_array())
+            {
+                for (const auto& 项 : *全局排除字段)
+                {
+                    //只收字符串
+                    if (!项.is_string())
+                        continue;
+                    const std::string 模式 = 正斜杠化(项.get<std::string>());
+                    if (!模式.empty())
+                        配置.全局排除.push_back(模式);
+                }
+            }
+
             //逐条覆写
             const auto 条目字段 = 根.find("entries");
             if (条目字段 == 根.end() || !条目字段->is_array())
@@ -633,8 +673,23 @@ namespace 银测
                             源码集.push_back(相对);
                     }
                 }
-                //没有源码就跳过
-                if (源码集.empty())
+                //条目专属黑名单
+                std::vector<std::string> 排除集;
+                const auto 排除字段 = 条目.find("exclude");
+                if (排除字段 != 条目.end() && 排除字段->is_array())
+                {
+                    for (const auto& 项 : *排除字段)
+                    {
+                        //只收字符串
+                        if (!项.is_string())
+                            continue;
+                        const std::string 模式 = 正斜杠化(项.get<std::string>());
+                        if (!模式.empty())
+                            排除集.push_back(模式);
+                    }
+                }
+                //源码与排除都为空就跳过
+                if (源码集.empty() && 排除集.empty())
                     continue;
 
                 //显式套件
@@ -671,12 +726,19 @@ namespace 银测
                     }
                 }
 
-                //有套件就挂到套件上，否则作为全局依赖
+                //有套件就挂到套件上，否则作为全局配置
                 if (!套件集.empty())
+                {
                     套件源码加入(配置, 套件集, 源码集);
+                    套件排除加入(配置, 套件集, 排除集);
+                }
                 else
+                {
                     for (const std::string& 项 : 源码集)
                         配置.全局依赖.push_back(项);
+                    for (const std::string& 项 : 排除集)
+                        配置.全局排除.push_back(项);
+                }
             }
         }
 
@@ -690,6 +752,8 @@ namespace 银测
             配置.套件源码.clear();
             配置.全部源码.clear();
             配置.全局依赖.clear();
+            配置.全局排除.clear();
+            配置.套件排除.clear();
 
             //未启用直接结束
             if (!配置.启用)
@@ -739,31 +803,7 @@ namespace 银测
                 }
             }
 
-            //测试工程与层构建文件作为全局依赖
-            if (!测试根.empty())
-            {
-                const std::filesystem::path 测试工程根 = 测试根.parent_path();
-                const std::filesystem::path 层根 = 测试工程根.parent_path();
-                const std::filesystem::path 候选[] =
-                {
-                    测试工程根 / "CMakeLists.txt",
-                    测试工程根 / "CMakePresets.json",
-                    层根 / "CMakeLists.txt",
-                    层根 / L"cmake" / L"对外接口.cmake"
-                };
-                for (const std::filesystem::path& 路径 : 候选)
-                {
-                    std::error_code 候选错误码;
-                    //不存在的构建文件跳过
-                    if (!std::filesystem::is_regular_file(路径, 候选错误码))
-                        continue;
-                    const std::string 相对 = 仓库相对路径(路径, 配置.仓库根);
-                    if (!相对.empty())
-                        配置.全局依赖.push_back(相对);
-                }
-            }
-
-            //覆写清单
+            //覆写清单（显式依赖 / 黑名单只从这里配置）
             覆写应用(配置);
 
             //汇总全部源码并去重
@@ -841,6 +881,17 @@ namespace 银测
             return 规范源 == 规范变更;
         }
 
+        //路径是否命中任一排除模式
+        bool 路径被排除(const std::vector<std::string>& 模式集, const std::string& 路径)
+        {
+            for (const std::string& 模式 : 模式集)
+            {
+                if (路径命中(模式, 路径))
+                    return true;
+            }
+            return false;
+        }
+
         //收集当前文件指纹
         void 当前文件收集(包追踪配置& 配置, std::map<std::string, 文件指纹>& 输出)
         {
@@ -889,6 +940,7 @@ namespace 银测
             //构建映射
             映射构建(配置);
             结果.错误 = 配置.错误;
+            结果.套件排除 = 配置.套件排除;
 
             //当前文件指纹
             std::map<std::string, 文件指纹> 当前;
@@ -935,11 +987,19 @@ namespace 银测
             else
                 结果.基线缺失 = true;
 
-            //全局依赖变更（构建文件）
+            //先应用全局黑名单
+            std::map<std::string, std::string> 有效变更;
+            for (const auto& [规范, 显示] : 变更)
+            {
+                if (!路径被排除(配置.全局排除, 显示))
+                    有效变更[规范] = 显示;
+            }
+
+            //全局依赖变更
             std::set<std::string> 全局变更;
             for (const std::string& 依赖 : 配置.全局依赖)
             {
-                for (const auto& [规范, 显示] : 变更)
+                for (const auto& [规范, 显示] : 有效变更)
                 {
                     //任一命中即停止
                     if (路径命中(依赖, 显示))
@@ -953,9 +1013,18 @@ namespace 银测
             //逐套件匹配
             for (const auto& [套件, 源码集] : 配置.套件源码)
             {
+                //套件专属黑名单
+                const auto 排除项 = 配置.套件排除.find(套件);
+                static const std::vector<std::string> 空排除;
+                const std::vector<std::string>& 本套件排除 =
+                    排除项 != 配置.套件排除.end() ? 排除项->second : 空排除;
+
                 std::set<std::string> 命中;
-                for (const auto& [规范, 显示] : 变更)
+                for (const auto& [规范, 显示] : 有效变更)
                 {
+                    //命中套件黑名单则跳过
+                    if (路径被排除(本套件排除, 显示))
+                        continue;
                     for (const std::string& 源 : 源码集)
                     {
                         //命中任一关联源码即停止
@@ -967,7 +1036,11 @@ namespace 银测
                     }
                 }
                 for (const std::string& 显示 : 全局变更)
-                    命中.insert(显示);
+                {
+                    //全局依赖也受套件黑名单约束
+                    if (!路径被排除(本套件排除, 显示))
+                        命中.insert(显示);
+                }
                 //没有命中不记录
                 if (命中.empty())
                     continue;
@@ -986,7 +1059,7 @@ namespace 银测
 
             //包级兜底（未被逐套件映射覆盖的用例）
             std::set<std::string> 包级命中;
-            for (const auto& [规范, 显示] : 变更)
+            for (const auto& [规范, 显示] : 有效变更)
             {
                 for (const std::string& 根 : 配置.源码根)
                 {
@@ -1220,8 +1293,21 @@ namespace 银测
             //未映射的套件走包级兜底
             if (结果.包级失效)
             {
+                //套件专属黑名单过滤
+                const auto 排除项 = 结果.套件排除.find(套件);
+                std::vector<std::string> 过滤;
+                for (const std::string& 显示 : 结果.包级变更)
+                {
+                    if (排除项 != 结果.套件排除.end() &&
+                        路径被排除(排除项->second, 显示))
+                        continue;
+                    过滤.push_back(显示);
+                }
+                //全部被排除则视为未命中
+                if (过滤.empty())
+                    return false;
                 if (变更文件 != nullptr)
-                    *变更文件 = 结果.包级变更;
+                    *变更文件 = std::move(过滤);
                 return true;
             }
             return false;

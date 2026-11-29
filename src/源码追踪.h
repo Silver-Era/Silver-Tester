@@ -38,6 +38,8 @@ namespace 银测
         bool 包级失效 = false;
         //套件名 → 追踪状态
         std::unordered_map<std::string, 套件追踪状态> 套件表;
+        //套件专属黑名单（兜底时过滤用）
+        std::unordered_map<std::string, std::vector<std::string>> 套件排除;
     };
 
     //扫描全部测试包并刷新结果

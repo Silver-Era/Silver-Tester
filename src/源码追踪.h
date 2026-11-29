@@ -69,6 +69,12 @@ namespace 银测
     //尚无基线的测试包数量
     std::size_t 源码追踪_基线缺失包数(void);
 
+    //指定包是否缺少基线
+    bool 源码追踪_包基线缺失(const std::string& 包标识);
+
+    //缺少基线的包标识列表
+    std::vector<std::string> 源码追踪_基线缺失包列表(void);
+
     //查询套件状态（命中时返回 true，并可取变更文件）
     bool 源码追踪_套件状态查询(const std::string& 包标识, const std::string& 套件,
         std::vector<std::string>* 变更文件);

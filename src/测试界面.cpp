@@ -324,6 +324,15 @@ namespace 银测
                 模型.layer_check_only(层级);
                 运行提示.clear();
             }
+            //无基线徽标：明确指出是哪个包没建立基线
+            const char* 包标识 = test_layer_package_id(static_cast<Test_Layer>(层级));
+            if (包标识 != nullptr && 包标识[0] != '\0' && 源码追踪_包基线缺失(包标识))
+            {
+                ImGui::SameLine(0.0f, 8.0f);
+                状态胶囊("无基线", 次要色);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("该包尚未建立源码追踪基线，成功运行一轮后自动建立");
+            }
             //不可用徽标与原因（仅隔离区显示）
             if (隔离 && 状态 != nullptr)
             {
@@ -586,11 +595,19 @@ namespace 银测
                     失效套件数, 失效包数);
             else
             {
-                const std::size_t 缺失包数 = 源码追踪_基线缺失包数();
-                if (缺失包数 > 0)
-                    ImGui::TextColored(次要色,
-                        "源码追踪已启用：%zu 个包尚无基线，成功运行后建立",
-                        缺失包数);
+                const std::vector<std::string> 缺失包列表 = 源码追踪_基线缺失包列表();
+                if (!缺失包列表.empty())
+                {
+                    std::string 文本 = "源码追踪已启用，尚无基线：";
+                    for (std::size_t 序号 = 0; 序号 < 缺失包列表.size(); ++序号)
+                    {
+                        if (序号 != 0)
+                            文本 += "、";
+                        文本 += 缺失包列表[序号];
+                    }
+                    文本 += "（成功运行后建立）";
+                    ImGui::TextColored(次要色, "%s", 文本.c_str());
+                }
             }
         }
 

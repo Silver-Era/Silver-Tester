@@ -559,10 +559,19 @@ namespace 银测
                 }
                 else
                 {
-                    const std::size_t 缺失包数 = 源码追踪_基线缺失包数();
-                    if (缺失包数 > 0)
-                        std::printf("源码追踪：已启用，%zu 个包尚无基线（成功运行后建立）\n\n",
-                            缺失包数);
+                    const std::vector<std::string> 缺失包列表 = 源码追踪_基线缺失包列表();
+                    if (!缺失包列表.empty())
+                    {
+                        std::string 文本;
+                        for (std::size_t 序号 = 0; 序号 < 缺失包列表.size(); ++序号)
+                        {
+                            if (序号 != 0)
+                                文本 += "、";
+                            文本 += 缺失包列表[序号];
+                        }
+                        std::printf("源码追踪：已启用，尚无基线：%s（成功运行后建立）\n\n",
+                            文本.c_str());
+                    }
                     else
                         std::printf("源码追踪：已启用，未发现源码变更\n\n");
                 }

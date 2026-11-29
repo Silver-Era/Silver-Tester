@@ -24,6 +24,9 @@ namespace 银测
     //层级显示名（界面分组标题）
     const char* test_layer_name(Test_Layer layer);
 
+    //层级对应的测试包标识（无对应包时返回空串）
+    const char* test_layer_package_id(Test_Layer layer);
+
     //单个层级的状态
     struct Layer_Version_State
     {

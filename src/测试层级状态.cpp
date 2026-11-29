@@ -38,6 +38,23 @@ namespace 银测
         }
     }
 
+    //层级对应的测试包标识
+    const char* test_layer_package_id(Test_Layer layer)
+    {
+        //按枚举返回包标识
+        switch (layer)
+        {
+        case Test_Layer::Foundation:
+            return "Foundation";
+        case Test_Layer::System:
+            return "System";
+        case Test_Layer::Renderer:
+            return "Renderer";
+        default:
+            return "";
+        }
+    }
+
     //登记本次可用的测试包标识
     void 层级_测试包设置(const std::vector<std::string>& 可用包标识)
     {

@@ -1383,6 +1383,31 @@ namespace 银测
         return 计数;
     }
 
+    //指定包是否缺少基线
+    bool 源码追踪_包基线缺失(const std::string& 包标识)
+    {
+        std::lock_guard<std::mutex> 锁(全局锁);
+        for (const 包追踪状态& 结果 : 结果集)
+        {
+            if (结果.包标识 == 包标识)
+                return 结果.已启用 && 结果.基线缺失;
+        }
+        return false;
+    }
+
+    //缺少基线的包标识列表
+    std::vector<std::string> 源码追踪_基线缺失包列表(void)
+    {
+        std::lock_guard<std::mutex> 锁(全局锁);
+        std::vector<std::string> 列表;
+        for (const 包追踪状态& 结果 : 结果集)
+        {
+            if (结果.已启用 && 结果.基线缺失)
+                列表.push_back(结果.包标识);
+        }
+        return 列表;
+    }
+
     //查询套件状态
     bool 源码追踪_套件状态查询(const std::string& 包标识, const std::string& 套件,
         std::vector<std::string>* 变更文件)

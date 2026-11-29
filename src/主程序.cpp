@@ -10,6 +10,7 @@
 #include "用例源码索引.h"
 #include "运行记录.h"
 #include "测试报告.h"
+#include "测试器设置.h"
 #include "退出等待判定.h"
 
 #include "nlohmann/json.hpp"
@@ -52,6 +53,8 @@ namespace 银测
             std::filesystem::path 输出json;
             //JUnit XML 输出路径（供 CI 使用）
             std::filesystem::path 输出junit;
+            //运行记录根目录（覆盖配置文件设置）
+            std::filesystem::path 记录目录;
             //超时覆盖（毫秒，<0 表示用包内配置）
             int 超时毫秒 = -1;
             //是否打印测试包原始输出
@@ -91,6 +94,7 @@ namespace 银测
                 "  --selector <模式>    off / console / window（缺省：无过滤串时 window）\n"
                 "  --json <文件>        输出统一结果 JSON\n"
                 "  --junit <文件>       输出 JUnit XML 报告\n"
+                "  --record-dir <目录>  运行记录与自动报告的输出目录\n"
                 "  --timeout <毫秒>     覆盖单包超时\n"
                 "  --verbose            失败时打印测试包原始输出\n"
                 "  --wait               结束后等待按键\n"
@@ -199,6 +203,13 @@ namespace 银测
                     if (!取值(文本))
                         return false;
                     输出.输出junit = 编码_utf8到路径(文本);
+                }
+                else if (项 == "--record-dir")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    输出.记录目录 = 编码_utf8到路径(文本);
                 }
                 else if (项 == "--timeout")
                 {
@@ -526,8 +537,16 @@ namespace 银测
             if (选项值.包目录.empty())
                 选项值.包目录 = 程序目录() / "packages";
 
-            //运行记录根目录：程序目录/运行记录
-            运行记录_目录设置(程序目录() / 编码_utf8到路径("运行记录"));
+            //测试器设置：配置文件位于程序目录；记录目录可在界面修改并跨会话保留
+            设置_初始化(程序目录() / 编码_utf8到路径("测试器配置.json"));
+            std::filesystem::path 记录目录 = 设置_读取().记录目录;
+            //未配置时使用默认目录
+            if (记录目录.empty())
+                记录目录 = 设置_默认记录目录();
+            //命令行显式指定优先（仅本次生效，不写回配置）
+            if (!选项值.记录目录.empty())
+                记录目录 = 选项值.记录目录;
+            运行记录_目录设置(记录目录);
 
             //扫描测试包
             std::vector<std::string> 发现错误;

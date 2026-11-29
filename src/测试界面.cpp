@@ -11,6 +11,8 @@
 #include "用例源码索引.h"
 //获取运行记录（历史轮次浏览）
 #include "运行记录.h"
+//获取测试器设置（记录目录偏好）
+#include "测试器设置.h"
 //命令 UTF-8 路径显示
 #include "编码.h"
 
@@ -19,6 +21,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -824,6 +827,63 @@ namespace 银测
                 if (选中 >= static_cast<int>(索引表.size()))
                     选中 = -1;
             }
+
+            //—— 记录目录设置（自动导出位置） ——
+            static char 目录缓冲[512] = "";
+            static bool 目录缓冲已初始化 = false;
+            static std::string 目录保存提示;
+            //首次进入时用当前生效目录填充输入框
+            if (!目录缓冲已初始化)
+            {
+                目录缓冲已初始化 = true;
+                const std::string 文本 = 编码_路径到utf8(运行记录_目录获取());
+                std::snprintf(目录缓冲, sizeof(目录缓冲), "%s", 文本.c_str());
+            }
+            ImGui::TextColored(次要色, "记录目录");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-250.0f);
+            ImGui::InputTextWithHint("##记录目录", "自动导出 JSON / JUnit / HTML 的位置",
+                目录缓冲, sizeof(目录缓冲));
+            ImGui::SameLine();
+            //应用并持久化
+            if (ImGui::Button("应用目录"))
+            {
+                测试器设置 新设置 = 设置_读取();
+                新设置.记录目录 = 编码_utf8到路径(目录缓冲);
+                目录保存提示.clear();
+                if (设置_保存(新设置, 目录保存提示))
+                {
+                    运行记录_目录设置(新设置.记录目录.empty() ?
+                        设置_默认记录目录() : 新设置.记录目录);
+                    //切换目录后重新扫描历史
+                    已扫描 = false;
+                    记录有效 = false;
+                    已读路径.clear();
+                    选中 = -1;
+                }
+            }
+            ImGui::SameLine();
+            //恢复默认目录
+            if (ImGui::Button("恢复默认"))
+            {
+                测试器设置 新设置 = 设置_读取();
+                新设置.记录目录.clear();
+                目录保存提示.clear();
+                if (设置_保存(新设置, 目录保存提示))
+                {
+                    const std::filesystem::path 默认目录 = 设置_默认记录目录();
+                    运行记录_目录设置(默认目录);
+                    const std::string 文本 = 编码_路径到utf8(默认目录);
+                    std::snprintf(目录缓冲, sizeof(目录缓冲), "%s", 文本.c_str());
+                    已扫描 = false;
+                    记录有效 = false;
+                    已读路径.clear();
+                    选中 = -1;
+                }
+            }
+            //保存失败提示
+            if (!目录保存提示.empty())
+                ImGui::TextColored(失败色, "%s", 目录保存提示.c_str());
 
             //顶部：刷新 + 目录
             if (ImGui::Button("刷新历史"))

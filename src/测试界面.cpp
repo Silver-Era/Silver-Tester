@@ -296,7 +296,7 @@ namespace 银测
             ImGui::PopID();
         }
 
-        //层级分组绘制：标题行（层级复选框 + 只选此层 + 状态）+ 该层全部套件
+        //层级分组绘制：标题行（层级复选框 + 包折叠 + 只选此层 + 状态）+ 该层全部套件
         void 层级分组绘制(Test_Selection_Model& 模型, std::size_t 层级, const std::string& 关键词,
             std::unordered_map<std::string, 套件统计>& 套件结果,
             const Layer_Version_State* 状态, bool 隔离, std::string& 运行提示)
@@ -304,6 +304,11 @@ namespace 银测
             //空层级不显示（未识别层级的兜底分组同理）
             if (模型.layer_case_count(层级) == 0)
                 return;
+
+            //包折叠状态（跨帧保持；缺省展开）
+            static std::unordered_map<std::size_t, bool> 层展开;
+            const auto 展开项 = 层展开.find(层级);
+            bool 本层展开 = 展开项 == 层展开.end() ? true : 展开项->second;
 
             ImGui::PushID(static_cast<int>(1000 + 层级));
             bool 层勾选 = 模型.layer_all_checked(层级);
@@ -318,6 +323,15 @@ namespace 银测
                 test_layer_name(static_cast<Test_Layer>(层级)),
                 模型.layer_checked_count(层级), 模型.layer_case_count(层级));
             ImGui::PopFont();
+            ImGui::SameLine(0.0f, 8.0f);
+            //包折叠按钮：只收起/展开该层，不影响勾选
+            if (ImGui::ArrowButton("##层折叠", 本层展开 ? ImGuiDir_Down : ImGuiDir_Right))
+            {
+                本层展开 = !本层展开;
+                层展开[层级] = 本层展开;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(本层展开 ? "折叠该包" : "展开该包");
             ImGui::SameLine(0.0f, 10.0f);
             if (ImGui::SmallButton("只选此层"))
             {
@@ -340,6 +354,14 @@ namespace 银测
                 状态胶囊("不可用", 失败色);
                 for (const std::string& 原因 : 状态->reasons)
                     ImGui::TextColored(次要色, "    %s", 原因.c_str());
+            }
+
+            //折叠时只保留标题行
+            if (!本层展开)
+            {
+                ImGui::PopID();
+                ImGui::Spacing();
+                return;
             }
 
             //该层全部套件

@@ -13,5 +13,11 @@
     "Engine/EngineRenderer/common/",
     "Engine/EngineRenderer/shaders/",
     "Engine/EngineRenderer/assets/"
-  ]
+  ],
+  "parallel": {
+    "jobs": 3,
+    "split": "suite",
+    "weighted": true,
+    "allow_gpu_shards": true
+  }
 }

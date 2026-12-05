@@ -4,10 +4,15 @@
 #include "进程执行.h"
 #include "测试报告.h"
 #include "运行记录.h"
+//并行配置与分片调度
+#include "并行调度.h"
+//UTF-8 路径换算
+#include "编码.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
@@ -36,54 +41,6 @@ namespace 银测
 
         //按「用例全名清单 + 包内套件表」生成该包的过滤串
         //整套件全选压缩为「套件.*」，其余逐条列出
-        std::string 包过滤串_生成(const std::vector<std::string>& 用例清单,
-            const std::vector<套件清单项>& 套件表)
-        {
-            //按套件聚合已选用例
-            std::unordered_map<std::string, std::unordered_set<std::string>> 已选;
-            for (const auto& 全名 : 用例清单)
-            {
-                const std::size_t 点 = 全名.find('.');
-                //无分隔点的条目无法归套件，跳过
-                if (点 == std::string::npos)
-                    continue;
-                已选[全名.substr(0, 点)].insert(全名.substr(点 + 1));
-            }
-
-            //按包内套件顺序拼接，保证过滤串稳定
-            std::vector<std::string> 片段;
-            for (const auto& 套件 : 套件表)
-            {
-                const auto 迭代 = 已选.find(套件.名称);
-                //本包未选中该套件
-                if (迭代 == 已选.end())
-                    continue;
-
-                //整套件全选：压缩
-                if (迭代->second.size() >= 套件.用例.size())
-                {
-                    片段.push_back(套件.名称 + ".*");
-                    continue;
-                }
-
-                //部分勾选：按套件内顺序逐条列出
-                for (const auto& 用例名 : 套件.用例)
-                {
-                    if (迭代->second.count(用例名) != 0)
-                        片段.push_back(套件.名称 + "." + 用例名);
-                }
-            }
-
-            //用 ':' 连接
-            std::string 过滤串;
-            for (std::size_t i = 0; i < 片段.size(); ++i)
-            {
-                if (i != 0)
-                    过滤串 += ":";
-                过滤串 += 片段[i];
-            }
-            return 过滤串;
-        }
 
         //把失败信息按行拆成逐条
         std::vector<std::string> 失败信息_拆分(const std::string& 文本)
@@ -416,6 +373,22 @@ namespace 银测
         return green_packages_;
     }
 
+    std::string Test_Runner::parallel_summary(void) const
+    {
+        const 并行全局 全局 = 并行状态_全局获取();
+        const 并行命令行 命令行 = 并行状态_命令行获取();
+        const int 包并发 = 命令行.package_jobs.value_or(全局.package_jobs);
+        const 并行覆盖* 覆盖 = 命令行.有覆盖 ? &命令行.覆盖 : nullptr;
+        //以空包标识求默认（仅用于摘要展示）
+        const 并行配置 默认 = 并行配置_合并(全局, std::string(), false, nullptr, 覆盖);
+        std::string 文本 = "并行：包 " + std::to_string(包并发) + " 路 · 分片 "
+            + std::to_string(默认.jobs) + " 路 · 拆分 " + 默认.split;
+        //存在按包覆盖时提示
+        if (!全局.包覆盖.empty())
+            文本 += "（" + std::to_string(全局.包覆盖.size()) + " 个包覆盖）";
+        return 文本;
+    }
+
     void Test_Runner::line_append(const std::string& text, int level)
     {
         //超出上限丢弃最旧
@@ -466,7 +439,16 @@ namespace 银测
             green_packages_.clear();
         }
 
-        //单包执行（串行与并行复用）
+        //并行运行时状态（全局/命令行配置在启动时写入）
+        const 并行全局 并行全局 = 并行状态_全局获取();
+        const 并行命令行 并行命令行 = 并行状态_命令行获取();
+        //包级并发数（命令行 > 全局）
+        const int 包并发 = (std::max)(1, (std::min)(
+            并行命令行.package_jobs.value_or(并行全局.package_jobs), 64));
+        //全局在途测试进程配额
+        进程配额 配额((std::max)(1, 并行全局.max_processes));
+
+        //单包执行（串行与并行复用；包内按分片计划拆分）
         auto 执行单包 = [&](const 运行包& 运行项)
         {
             //收到停止请求即跳过
@@ -476,99 +458,220 @@ namespace 银测
                     return;
             }
 
-            //直接过滤串优先，否则按用例清单裁剪出本包的过滤串
-            std::string 本地过滤 = 过滤串;
-            if (本地过滤.empty())
-                本地过滤 = 包过滤串_生成(cases, 运行项.套件);
-            //本包无选中内容
-            if (本地过滤.empty())
+            //合并本包并行配置
+            const 并行覆盖* 清单覆盖 = 运行项.包.有并行配置 ? &运行项.包.并行 : nullptr;
+            const 并行覆盖* 命令行覆盖 = 并行命令行.有覆盖 ? &并行命令行.覆盖 : nullptr;
+            const 并行配置 并行 = 并行配置_合并(并行全局, 运行项.包.标识,
+                运行项.包.需要显卡, 清单覆盖, 命令行覆盖);
+
+            //读取套件权重（不存在时为空）
+            const std::filesystem::path 权重路径 = 运行记录_目录获取()
+                / 编码_utf8到路径("并行权重")
+                / 编码_utf8到路径(运行项.包.标识 + ".json");
+            std::map<std::string, double> 权重;
+            std::string 权重错误;
+            权重_读取(权重路径, 权重, 权重错误);
+
+            //构建分片计划
+            分片计划 计划;
+            std::string 计划错误;
+            if (!分片计划_构建(运行项.包.标识, 运行项.包.需要显卡, 运行项.套件, cases,
+                过滤串, 并行, 权重, 计划, 计划错误))
+            {
+                std::lock_guard<std::mutex> 锁(mtx_);
+                const std::string 文本 = "[" + 运行项.包.标识 + "] 并行配置错误：" + 计划错误;
+                errors_.push_back(文本);
+                本轮错误.push_back(文本);
+                line_append(文本, 3);
+                exit_code_ = 1;
                 return;
+            }
 
             //包开始行先落库，界面立即显示
             {
                 std::lock_guard<std::mutex> 锁(mtx_);
                 line_append("[" + 运行项.包.标识 + "] " + 运行项.包.名称, 0);
+                //多分片时补充计划说明
+                if (计划.分片表.size() > 1)
+                    line_append("[" + 运行项.包.标识 + "] " + 计划.说明, 0);
             }
 
-            //本包统计（仅由本包的输出读取线程写入，进程结束后再读取）
+            //单个分片的执行统计
+            struct 分片统计
+            {
+                int 用例数 = 0;
+                int 失败数 = 0;
+                bool 成功 = true;
+                std::string 错误;
+                std::map<std::string, double> 套件耗时;
+            };
+
+            //执行一个分片
+            auto 执行分片 = [&](const 分片& 片, std::size_t 片号, std::size_t 片数,
+                分片统计& 统计)
+            {
+                //获取全局进程配额（停止时直接放弃）
+                if (!配额.获取(&停止标志_))
+                    return;
+
+                //单用例实时入库
+                auto 用例通知 = [&](const 用例结果& 单项)
+                {
+                    Case_Result 结果;
+                    结果.suite = 单项.套件;
+                    结果.name = 单项.名称;
+                    结果.elapsed_ms = static_cast<int64_t>(单项.秒 * 1000.0);
+
+                    //状态映射
+                    if (单项.状态 == 用例状态::失败)
+                    {
+                        结果.status = Case_Status::Failed;
+                        ++统计.失败数;
+                    }
+                    else if (单项.状态 == 用例状态::跳过)
+                        结果.status = Case_Status::Skipped;
+                    else
+                        结果.status = Case_Status::Passed;
+                    结果.failures = 失败信息_拆分(单项.失败信息);
+
+                    std::lock_guard<std::mutex> 锁(mtx_);
+                    case_store(结果);
+                    //本轮用例留档（重试改判与运行记录使用）
+                    本轮用例.push_back(结果);
+                    ++completed_;
+                    ++轮总数;
+                    ++统计.用例数;
+                    //总数未知时保证进度不越界
+                    if (total_ < completed_)
+                        total_ = completed_;
+
+                    //累计计数与输出行
+                    if (结果.status == Case_Status::Passed)
+                    {
+                        ++轮通过;
+                        line_append("[ 通过 ] " + 结果.suite + "." + 结果.name, 2);
+                    }
+                    else if (结果.status == Case_Status::Failed)
+                    {
+                        ++轮失败;
+                        line_append("[ 失败 ] " + 结果.suite + "." + 结果.name, 3);
+                        //失败明细逐行追加
+                        for (const auto& 行 : 结果.failures)
+                            line_append("    " + 行, 3);
+                    }
+                    else
+                    {
+                        ++轮跳过;
+                        line_append("[ 跳过 ] " + 结果.suite + "." + 结果.name, 4);
+                    }
+                };
+
+                //gtest 报告的总数：过滤模式下累加，选择模式下沿用预知总数
+                auto 总数通知 = [&](int 数量)
+                {
+                    //选择模式总数已在轮首确定
+                    if (!过滤模式)
+                        return;
+                    std::lock_guard<std::mutex> 锁(mtx_);
+                    total_ += 数量;
+                };
+
+                std::vector<用例结果> 结果集;
+                包汇总 汇总;
+                std::string 错误;
+                const bool 成功 = 运行_执行(运行项.包, 片.过滤串, 结果集, 汇总, 错误,
+                    用例通知, 总数通知, &停止标志_);
+                //归还配额
+                配额.释放();
+
+                统计.成功 = 成功;
+                if (!成功)
+                    统计.错误 = 错误;
+                //聚合套件耗时（用于权重回写）
+                for (const 用例结果& 单条 : 结果集)
+                    统计.套件耗时[单条.套件] += 单条.秒;
+
+                //多分片时输出分片完成行
+                if (片数 > 1)
+                {
+                    std::lock_guard<std::mutex> 锁(mtx_);
+                    line_append("[" + 运行项.包.标识 + " · 分片 " + std::to_string(片号 + 1)
+                        + "/" + std::to_string(片数) + "] " + (成功 ? "完成" : "失败"),
+                        成功 ? 2 : 3);
+                }
+            };
+
+            //执行所有分片（单分片直接执行，多分片按 jobs 并发）
+            std::vector<分片统计> 统计表(计划.分片表.size());
+            if (计划.分片表.size() == 1)
+                执行分片(计划.分片表.front(), 0, 1, 统计表.front());
+            else
+            {
+                std::atomic<std::size_t> 下一片{ 0 };
+                const std::size_t 线程数 = (std::min)(
+                    static_cast<std::size_t>((std::max)(1, 并行.jobs)), 计划.分片表.size());
+                std::vector<std::thread> 线程表;
+                线程表.reserve(线程数);
+                for (std::size_t 线程序号 = 0; 线程序号 < 线程数; ++线程序号)
+                {
+                    线程表.emplace_back([&]()
+                    {
+                        for (;;)
+                        {
+                            //停止后不再领取新分片
+                            if (停止标志_.load())
+                                return;
+                            const std::size_t 片号 = 下一片.fetch_add(1);
+                            //分片已领完
+                            if (片号 >= 计划.分片表.size())
+                                return;
+                            执行分片(计划.分片表[片号], 片号, 计划.分片表.size(),
+                                统计表[片号]);
+                        }
+                    });
+                }
+                for (std::thread& 线程 : 线程表)
+                    线程.join();
+            }
+
+            //汇总本包结果
             int 本包失败 = 0;
             int 本包用例数 = 0;
-
-            //单用例实时入库
-            auto 用例通知 = [&](const 用例结果& 单项)
+            bool 全部成功 = true;
+            std::map<std::string, double> 套件耗时;
+            for (std::size_t 片号 = 0; 片号 < 统计表.size(); ++片号)
             {
-                Case_Result 结果;
-                结果.suite = 单项.套件;
-                结果.name = 单项.名称;
-                结果.elapsed_ms = static_cast<int64_t>(单项.秒 * 1000.0);
-
-                //状态映射
-                if (单项.状态 == 用例状态::失败)
+                const 分片统计& 统计 = 统计表[片号];
+                本包失败 += 统计.失败数;
+                本包用例数 += 统计.用例数;
+                //合并套件耗时
+                for (const auto& 项 : 统计.套件耗时)
+                    套件耗时[项.first] += 项.second;
+                //分片失败
+                if (!统计.成功)
                 {
-                    结果.status = Case_Status::Failed;
-                    ++本包失败;
+                    全部成功 = false;
+                    std::lock_guard<std::mutex> 锁(mtx_);
+                    const std::string 前缀 = 计划.分片表.size() > 1
+                        ? "[" + 运行项.包.标识 + "/分片 " + std::to_string(片号 + 1) + "] "
+                        : "[" + 运行项.包.标识 + "] ";
+                    errors_.push_back(前缀 + 统计.错误);
+                    本轮错误.push_back(前缀 + 统计.错误);
+                    line_append(前缀 + "错误：" + 统计.错误, 3);
                 }
-                else if (单项.状态 == 用例状态::跳过)
-                    结果.status = Case_Status::Skipped;
-                else
-                    结果.status = Case_Status::Passed;
-                结果.failures = 失败信息_拆分(单项.失败信息);
+            }
 
-                std::lock_guard<std::mutex> 锁(mtx_);
-                case_store(结果);
-                //本轮用例留档（重试改判与运行记录使用）
-                本轮用例.push_back(结果);
-                ++completed_;
-                ++轮总数;
-                ++本包用例数;
-                //总数未知时保证进度不越界
-                if (total_ < completed_)
-                    total_ = completed_;
-
-                //累计计数与输出行
-                if (结果.status == Case_Status::Passed)
-                {
-                    ++轮通过;
-                    line_append("[ 通过 ] " + 结果.suite + "." + 结果.name, 2);
-                }
-                else if (结果.status == Case_Status::Failed)
-                {
-                    ++轮失败;
-                    line_append("[ 失败 ] " + 结果.suite + "." + 结果.name, 3);
-                    //失败明细逐行追加
-                    for (const auto& 行 : 结果.failures)
-                        line_append("    " + 行, 3);
-                }
-                else
-                {
-                    ++轮跳过;
-                    line_append("[ 跳过 ] " + 结果.suite + "." + 结果.name, 4);
-                }
-            };
-
-            //gtest 报告的总数：过滤模式下累加，选择模式下沿用预知总数
-            auto 总数通知 = [&](int 数量)
+            //写回套件权重（逐项取历史最小值）
+            if (!套件耗时.empty())
             {
-                //选择模式总数已在轮首确定
-                if (!过滤模式)
-                    return;
-                std::lock_guard<std::mutex> 锁(mtx_);
-                total_ += 数量;
-            };
+                std::string 写回错误;
+                权重_合并写回(权重路径, 套件耗时, 写回错误);
+            }
 
-            std::vector<用例结果> 结果集;
-            包汇总 汇总;
-            std::string 错误;
-            const bool 成功 = 运行_执行(运行项.包, 本地过滤, 结果集, 汇总, 错误,
-                用例通知, 总数通知, &停止标志_);
-
-            //包级错误：记录后继续
-            if (!成功)
+            //本包失败（含分片启动失败）
+            if (!全部成功)
             {
                 std::lock_guard<std::mutex> 锁(mtx_);
-                errors_.push_back("[" + 运行项.包.标识 + "] " + 错误);
-                本轮错误.push_back("[" + 运行项.包.标识 + "] " + 错误);
-                line_append("[" + 运行项.包.标识 + "] 错误：" + 错误, 3);
                 exit_code_ = 1;
                 return;
             }
@@ -581,27 +684,26 @@ namespace 银测
             }
         };
 
-        //无显卡需求的包并发执行；需要显卡的包最后串行独占执行
+        //无显卡需求的包并发执行；需要显卡的包按配置决定是否独占
         std::vector<const 运行包*> 并发包表;
         std::vector<const 运行包*> 独占包表;
         for (const auto& 运行项 : packages_)
         {
-            if (运行项.包.需要显卡)
+            if (运行项.包.需要显卡 && 并行全局.gpu_package_serial)
                 独占包表.push_back(&运行项);
             else
                 并发包表.push_back(&运行项);
         }
 
-        //并发执行（最多 4 路，避免机器过载）
+        //并发执行（包级并发数来自配置）
         if (!并发包表.empty())
         {
             std::atomic<std::size_t> 下一个{ 0 };
-            const unsigned 硬件线程 = std::thread::hardware_concurrency();
-            const int 线程数 = (std::max)(1, (std::min)(4,
-                static_cast<int>(硬件线程 == 0 ? 1 : 硬件线程)));
+            const std::size_t 线程数 = (std::min)(
+                static_cast<std::size_t>(包并发), 并发包表.size());
             std::vector<std::thread> 线程表;
-            线程表.reserve(static_cast<std::size_t>(线程数));
-            for (int 线程序号 = 0; 线程序号 < 线程数; ++线程序号)
+            线程表.reserve((std::max)(std::size_t(1), 线程数));
+            for (std::size_t 线程序号 = 0; 线程序号 < 线程数; ++线程序号)
             {
                 线程表.emplace_back([&]()
                 {
@@ -655,7 +757,7 @@ namespace 银测
                 //收到停止请求立即结束重试
                 if (停止标志_.load())
                     break;
-                const std::string 本地过滤 = 包过滤串_生成(待重试, 运行项.套件);
+                const std::string 本地过滤 = 过滤串_由用例生成(待重试, 运行项.套件);
                 //该包没有待重试用例
                 if (本地过滤.empty())
                     continue;

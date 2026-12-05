@@ -1,6 +1,8 @@
 //测试包 —— 声明（测试包模型与清单读取）
 #pragma once
 
+#include "并行配置.h"
+
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -34,6 +36,10 @@ namespace 银测
         std::filesystem::path 测试源码目录;
         //可选追踪覆写清单
         std::filesystem::path 追踪清单;
+        //并行执行覆盖（清单 parallel 字段）
+        并行覆盖 并行;
+        //清单是否提供了 parallel 字段
+        bool 有并行配置 = false;
         //清单文件自身路径
         std::filesystem::path 清单路径;
     };

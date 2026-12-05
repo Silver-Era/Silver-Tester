@@ -4,6 +4,9 @@
 //UTF-8 与本地路径互转
 #include "编码.h"
 
+//并行配置解析/序列化
+#include "并行调度.h"
+
 #include "nlohmann/json.hpp"
 
 #include <fstream>
@@ -43,6 +46,15 @@ namespace 银测
         //空路径表示使用默认目录
         if (!记录目录文本.empty())
             当前设置.记录目录 = 编码_utf8到路径(记录目录文本);
+
+        //并行配置（损坏时保留默认设置，不阻塞启动）
+        if (根.contains("parallel"))
+        {
+            std::string 并行错误;
+            并行全局 并行;
+            if (并行全局_解析(根["parallel"], 并行, 并行错误))
+                当前设置.并行 = std::move(并行);
+        }
     }
 
     //默认运行记录目录
@@ -75,6 +87,7 @@ namespace 银测
 
         nlohmann::json 根;
         根["record_dir"] = 编码_路径到utf8(设置.记录目录);
+        根["parallel"] = 并行全局_序列化(设置.并行);
 
         std::ofstream 流(配置文件路径, std::ios::binary | std::ios::trunc);
         //文件打不开

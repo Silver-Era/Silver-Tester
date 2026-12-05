@@ -109,6 +109,8 @@ namespace 银测
         std::vector<std::string> errors_snapshot(void) const;
         //取本轮回合中无失败、无包级错误的包标识
         std::vector<std::string> green_packages_snapshot(void) const;
+        //并行配置摘要（界面状态行）
+        std::string parallel_summary(void) const;
 
     private:
         //执行一轮

@@ -111,6 +111,7 @@ add_executable(SilverTester
     src/运行记录.cpp
     src/测试报告.cpp
     src/测试器设置.cpp
+    src/并行调度.cpp
     src/测试界面.cpp
     src/图形操作界面.cpp
 )

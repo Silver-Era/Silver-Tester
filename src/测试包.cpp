@@ -1,6 +1,9 @@
 //测试包 —— 实现（声明见 测试包.h）
 #include "测试包.h"
 
+//并行配置解析
+#include "并行调度.h"
+
 #include "编码.h"
 
 #include "nlohmann/json.hpp"
@@ -157,6 +160,21 @@ namespace 银测
                 if (!路径.empty())
                     输出.源码根集.push_back(std::move(路径));
             }
+        }
+
+        //并行执行覆盖
+        输出.并行 = 并行覆盖{};
+        输出.有并行配置 = false;
+        const auto 并行字段 = 根.find("parallel");
+        if (并行字段 != 根.end())
+        {
+            std::string 并行错误;
+            if (!并行覆盖_解析(*并行字段, 输出.并行, 并行错误))
+            {
+                错误 = "清单 parallel 配置无效：" + 编码_路径到utf8(清单路径) + "：" + 并行错误;
+                return false;
+            }
+            输出.有并行配置 = true;
         }
 
         //可执行文件必须存在

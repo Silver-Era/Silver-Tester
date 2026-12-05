@@ -11,6 +11,9 @@
 #include "运行记录.h"
 #include "测试报告.h"
 #include "测试器设置.h"
+//并行配置与分片计划
+#include "并行配置.h"
+#include "并行调度.h"
 #include "退出等待判定.h"
 
 #include "nlohmann/json.hpp"
@@ -20,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -55,6 +59,10 @@ namespace 银测
             std::filesystem::path 输出junit;
             //运行记录根目录（覆盖配置文件设置）
             std::filesystem::path 记录目录;
+            //并行命令行覆盖
+            并行命令行 并行;
+            //只打印分片计划，不执行
+            bool 列举分片 = false;
             //超时覆盖（毫秒，<0 表示用包内配置）
             int 超时毫秒 = -1;
             //是否打印测试包原始输出
@@ -95,6 +103,11 @@ namespace 银测
                 "  --json <文件>        输出统一结果 JSON\n"
                 "  --junit <文件>       输出 JUnit XML 报告\n"
                 "  --record-dir <目录>  运行记录与自动报告的输出目录\n"
+                "  --jobs <n>           包内并行分片进程数（覆盖配置）\n"
+                "  --split <方式>       分片方式：none / suite / case / explicit\n"
+                "  --package-jobs <n>   测试包级并发数（覆盖配置）\n"
+                "  --no-parallel        本次全部单进程执行\n"
+                "  --list-shards        只打印分片计划，不执行\n"
                 "  --timeout <毫秒>     覆盖单包超时\n"
                 "  --verbose            失败时打印测试包原始输出\n"
                 "  --wait               结束后等待按键\n"
@@ -211,6 +224,59 @@ namespace 银测
                         return false;
                     输出.记录目录 = 编码_utf8到路径(文本);
                 }
+                else if (项 == "--jobs")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    const int 数量 = std::atoi(文本.c_str());
+                    //分片数必须为正
+                    if (数量 < 1)
+                    {
+                        错误 = "--jobs 必须大于 0";
+                        return false;
+                    }
+                    输出.并行.覆盖.jobs = 数量;
+                    输出.并行.有覆盖 = true;
+                }
+                else if (项 == "--split")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    //仅接受四种拆分方式
+                    if (文本 != "none" && 文本 != "suite" && 文本 != "case" &&
+                        文本 != "explicit")
+                    {
+                        错误 = "--split 只能是 none / suite / case / explicit";
+                        return false;
+                    }
+                    输出.并行.覆盖.split = 文本;
+                    输出.并行.有覆盖 = true;
+                }
+                else if (项 == "--package-jobs")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    const int 数量 = std::atoi(文本.c_str());
+                    //包并发数必须为正
+                    if (数量 < 1)
+                    {
+                        错误 = "--package-jobs 必须大于 0";
+                        return false;
+                    }
+                    输出.并行.package_jobs = 数量;
+                    输出.并行.有覆盖 = true;
+                }
+                else if (项 == "--no-parallel")
+                {
+                    输出.并行.覆盖.jobs = 1;
+                    输出.并行.覆盖.split = std::string("none");
+                    输出.并行.有覆盖 = true;
+                }
+                else if (项 == "--list-shards")
+                    输出.列举分片 = true;
                 else if (项 == "--timeout")
                 {
                     std::string 文本;
@@ -338,6 +404,61 @@ namespace 银测
                 }
             }
             return 0;
+        }
+
+        //分片预演：打印各包分片计划（不执行）
+        int 列举_分片(const 选项& 选项值, const std::vector<运行包>& 运行包集,
+            const Test_Selection_Model& 模型)
+        {
+            const 并行全局 全局 = 并行状态_全局获取();
+            const 并行命令行 命令行 = 并行状态_命令行获取();
+            const std::vector<std::string> 选中用例 = 模型.selected_cases();
+            int 退出码 = 0;
+
+            for (const 运行包& 运行项 : 运行包集)
+            {
+                const 并行覆盖* 清单覆盖 = 运行项.包.有并行配置 ? &运行项.包.并行 : nullptr;
+                const 并行覆盖* 命令行覆盖 = 命令行.有覆盖 ? &命令行.覆盖 : nullptr;
+                const 并行配置 配置 = 并行配置_合并(全局, 运行项.包.标识,
+                    运行项.包.需要显卡, 清单覆盖, 命令行覆盖);
+
+                //读取该包的历史套件权重
+                const std::filesystem::path 权重路径 = 运行记录_目录获取()
+                    / 编码_utf8到路径("并行权重")
+                    / 编码_utf8到路径(运行项.包.标识 + ".json");
+                std::map<std::string, double> 权重;
+                std::string 权重错误;
+                权重_读取(权重路径, 权重, 权重错误);
+
+                分片计划 计划;
+                std::string 计划错误;
+                if (!分片计划_构建(运行项.包.标识, 运行项.包.需要显卡, 运行项.套件,
+                    选中用例, 选项值.过滤串, 配置, 权重, 计划, 计划错误))
+                {
+                    std::fprintf(stderr, "错误：[%s] %s\n",
+                        运行项.包.标识.c_str(), 计划错误.c_str());
+                    退出码 = 2;
+                    continue;
+                }
+
+                std::printf("[%s] %s（jobs=%d，split=%s）\n", 运行项.包.标识.c_str(),
+                    计划.说明.c_str(), 配置.jobs, 配置.split.c_str());
+                for (std::size_t 序号 = 0; 序号 < 计划.分片表.size(); ++序号)
+                {
+                    const 分片& 片 = 计划.分片表[序号];
+                    std::printf("  分片 %zu：估算 %d 例 / %.1f s · %zu 个套件\n",
+                        序号 + 1, 片.用例数, 片.估算秒, 片.套件.size());
+                    std::printf("    套件：");
+                    for (std::size_t i = 0; i < 片.套件.size() && i < 8; ++i)
+                        std::printf("%s%s", i == 0 ? "" : ", ", 片.套件[i].c_str());
+                    //超出 8 个只显示省略
+                    if (片.套件.size() > 8)
+                        std::printf(" ……");
+                    std::printf("\n");
+                }
+                std::printf("\n");
+            }
+            return 退出码;
         }
 
         //执行模式
@@ -539,7 +660,8 @@ namespace 银测
 
             //测试器设置：配置文件位于程序目录；记录目录可在界面修改并跨会话保留
             设置_初始化(程序目录() / 编码_utf8到路径("测试器配置.json"));
-            std::filesystem::path 记录目录 = 设置_读取().记录目录;
+            const 测试器设置 用户设置 = 设置_读取();
+            std::filesystem::path 记录目录 = 用户设置.记录目录;
             //未配置时使用默认目录
             if (记录目录.empty())
                 记录目录 = 设置_默认记录目录();
@@ -547,6 +669,8 @@ namespace 银测
             if (!选项值.记录目录.empty())
                 记录目录 = 选项值.记录目录;
             运行记录_目录设置(记录目录);
+            //并行配置（全局 + 命令行覆盖）
+            并行状态_设置(用户设置.并行, 选项值.并行);
 
             //扫描测试包
             std::vector<std::string> 发现错误;
@@ -597,6 +721,10 @@ namespace 银测
             //建立选择模型（复用旧选择模型逻辑）
             Test_Selection_Model 模型;
             模型.suite_tree_build(建树来源);
+
+            //分片预演：只打印计划，不启动测试
+            if (选项值.列举分片)
+                return 列举_分片(选项值, 运行包集, 模型);
 
             //源码追踪：只对可列举的测试包建立配置
             std::vector<测试包> 追踪包集;

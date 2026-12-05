@@ -1225,6 +1225,9 @@ namespace 银测
         ImGui::SameLine();
         ImGui::TextColored(次要色, "Enter 运行 / Esc 退出");
 
+        //并行状态行（只读，来自配置与命令行）
+        ImGui::TextColored(次要色, "%s", runner.parallel_summary().c_str());
+
         //空选择与启动被拒时的提示（已选非空且无提示时不占行）
         if (model.checked_case_count() == 0)
             ImGui::TextColored(失败色, "未选择任何用例：点套件复选框，或右键套件选「只选此项」");

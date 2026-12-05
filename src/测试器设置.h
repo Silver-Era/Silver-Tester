@@ -1,6 +1,8 @@
 //测试器设置 —— 声明（用户偏好持久化，目前含运行记录目录）
 #pragma once
 
+#include "并行配置.h"
+
 #include <filesystem>
 #include <string>
 
@@ -13,6 +15,8 @@ namespace 银测
     {
         //运行记录根目录（空表示使用默认目录）
         std::filesystem::path 记录目录;
+        //全局并行配置
+        并行全局 并行;
     };
 
     //初始化设置模块（指定配置文件路径，并读取已有设置）

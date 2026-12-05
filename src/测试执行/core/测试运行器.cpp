@@ -452,14 +452,11 @@ namespace 银测
         //过滤模式：用例清单为空，总数由 gtest 报告行累加
         const bool 过滤模式 = cases.empty() && !过滤串.empty();
 
-        //轮首复位
+        //轮首复位（状态计数与结果表一致，跨轮累计，由 clear_results 清空）
         {
             std::lock_guard<std::mutex> 锁(mtx_);
             completed_ = 0;
             total_ = static_cast<uint64_t>(cases.size());
-            通过计数_ = 0;
-            失败计数_ = 0;
-            跳过计数_ = 0;
             exit_code_ = 0;
             green_packages_.clear();
         }

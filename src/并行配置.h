@@ -28,6 +28,10 @@ namespace 银测
         std::optional<bool> allow_gpu_shards;
         //显式分组：每组是一个 gtest 过滤片段的组合
         std::optional<std::vector<std::vector<std::string>>> groups;
+        //慢层套件清单（精确名或 前缀*）
+        std::optional<std::vector<std::string>> slow_suites;
+        //默认分层：all / fast / slow
+        std::optional<std::string> tier;
     };
 
     //全局并行配置
@@ -62,6 +66,10 @@ namespace 银测
         bool allow_gpu_shards = false;
         //显式分组
         std::vector<std::vector<std::string>> groups;
+        //慢层套件清单
+        std::vector<std::string> slow_suites;
+        //分层：all / fast / slow
+        std::string tier = "all";
     };
 
     //单个分片

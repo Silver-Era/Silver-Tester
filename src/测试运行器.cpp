@@ -382,7 +382,8 @@ namespace 银测
         //以空包标识求默认（仅用于摘要展示）
         const 并行配置 默认 = 并行配置_合并(全局, std::string(), false, nullptr, 覆盖);
         std::string 文本 = "并行：包 " + std::to_string(包并发) + " 路 · 分片 "
-            + std::to_string(默认.jobs) + " 路 · 拆分 " + 默认.split;
+            + std::to_string(默认.jobs) + " 路 · 拆分 " + 默认.split
+            + " · 分层 " + 默认.tier;
         //存在按包覆盖时提示
         if (!全局.包覆盖.empty())
             文本 += "（" + std::to_string(全局.包覆盖.size()) + " 个包覆盖）";
@@ -484,6 +485,14 @@ namespace 银测
                 本轮错误.push_back(文本);
                 line_append(文本, 3);
                 exit_code_ = 1;
+                return;
+            }
+
+            //分层筛选后为空：本包本轮跳过（不算错误）
+            if (计划.分片表.empty())
+            {
+                std::lock_guard<std::mutex> 锁(mtx_);
+                line_append("[" + 运行项.包.标识 + "] " + 计划.说明, 0);
                 return;
             }
 

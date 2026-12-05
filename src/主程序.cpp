@@ -105,6 +105,7 @@ namespace 银测
                 "  --record-dir <目录>  运行记录与自动报告的输出目录\n"
                 "  --jobs <n>           包内并行分片进程数（覆盖配置）\n"
                 "  --split <方式>       分片方式：none / suite / case / explicit\n"
+                "  --tier <分层>        快慢分层：all / fast / slow\n"
                 "  --package-jobs <n>   测试包级并发数（覆盖配置）\n"
                 "  --no-parallel        本次全部单进程执行\n"
                 "  --list-shards        只打印分片计划，不执行\n"
@@ -252,6 +253,20 @@ namespace 银测
                         return false;
                     }
                     输出.并行.覆盖.split = 文本;
+                    输出.并行.有覆盖 = true;
+                }
+                else if (项 == "--tier")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    //仅接受三种分层
+                    if (文本 != "all" && 文本 != "fast" && 文本 != "slow")
+                    {
+                        错误 = "--tier 只能是 all / fast / slow";
+                        return false;
+                    }
+                    输出.并行.覆盖.tier = 文本;
                     输出.并行.有覆盖 = true;
                 }
                 else if (项 == "--package-jobs")
@@ -441,8 +456,14 @@ namespace 银测
                     continue;
                 }
 
-                std::printf("[%s] %s（jobs=%d，split=%s）\n", 运行项.包.标识.c_str(),
-                    计划.说明.c_str(), 配置.jobs, 配置.split.c_str());
+                std::printf("[%s] %s（jobs=%d，split=%s，tier=%s）\n", 运行项.包.标识.c_str(),
+                    计划.说明.c_str(), 配置.jobs, 配置.split.c_str(), 配置.tier.c_str());
+                //分层下无可用用例
+                if (计划.分片表.empty())
+                {
+                    std::printf("  本轮跳过\n\n");
+                    continue;
+                }
                 for (std::size_t 序号 = 0; 序号 < 计划.分片表.size(); ++序号)
                 {
                     const 分片& 片 = 计划.分片表[序号];

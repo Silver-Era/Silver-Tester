@@ -39,6 +39,12 @@ namespace 银测
             return 方式 == "none" || 方式 == "suite" || 方式 == "case" || 方式 == "explicit";
         }
 
+        //分层是否合法
+        bool 分层合法(const std::string& 分层)
+        {
+            return 分层 == "all" || 分层 == "fast" || 分层 == "slow";
+        }
+
         //读取可选整数
         bool 读整数(const nlohmann::json& 根, const char* 键, std::optional<int>& 目标,
             std::string& 错误)
@@ -321,7 +327,8 @@ namespace 银测
         bool 构建显式分组(const std::vector<套件清单项>& 套件表,
             const std::unordered_map<std::string, std::unordered_set<std::string>>& 已选,
             const std::map<std::string, double>& 权重, double 缺省权重,
-            const 并行配置& 配置, 分片计划& 输出, std::string& 错误)
+            const 并行配置& 配置, const std::unordered_set<std::string>* 仅限套件,
+            分片计划& 输出, std::string& 错误)
         {
             //未配置分组
             if (配置.groups.empty())
@@ -405,6 +412,21 @@ namespace 银测
                         return false;
                     }
 
+                    //分层约束：只保留当前分层允许的套件
+                    if (仅限套件 != nullptr)
+                    {
+                        std::vector<std::string> 保留;
+                        for (const std::string& 套件 : 命中)
+                        {
+                            if (仅限套件->count(套件) != 0)
+                                保留.push_back(套件);
+                        }
+                        命中 = std::move(保留);
+                        //本模式在当前分层下无套件，跳过该模式
+                        if (命中.empty())
+                            continue;
+                    }
+
                     //套件级模式做重叠检测
                     if (套件级)
                     {
@@ -436,9 +458,19 @@ namespace 银测
                 }
 
                 分片 片;
-                片.过滤串 = 过滤片段_连接(过滤片段);
                 片.套件 = std::move(组套件);
                 套件去重(片.套件);
+                //分层约束下按实际保留套件重建过滤串，避免把慢层套件也跑进去
+                if (仅限套件 != nullptr)
+                {
+                    过滤片段.clear();
+                    for (const std::string& 套件 : 片.套件)
+                        过滤片段.push_back(套件 + ".*");
+                }
+                //整组在当前分层下无套件，跳过
+                if (过滤片段.empty())
+                    continue;
+                片.过滤串 = 过滤片段_连接(过滤片段);
                 //估算用例数与耗时
                 for (const std::string& 套件 : 片.套件)
                 {
@@ -485,6 +517,15 @@ namespace 银测
             return false;
         if (!读分组(根, "groups", 输出.groups, 错误))
             return false;
+        if (!读字符串数组(根, "slow_suites", 输出.slow_suites, 错误))
+            return false;
+        if (!读字符串(根, "tier", 输出.tier, 错误))
+            return false;
+        if (输出.tier.has_value() && !分层合法(*输出.tier))
+        {
+            错误 = "parallel.tier 只能是 all / fast / slow";
+            return false;
+        }
         return true;
     }
 
@@ -523,6 +564,23 @@ namespace 银测
                 错误 = "parallel.defaults：" + 错误;
                 return false;
             }
+        }
+
+        //顶层分层默认（优先于 defaults.tier）
+        if (根.contains("tier"))
+        {
+            if (!根["tier"].is_string())
+            {
+                错误 = "parallel.tier 必须是字符串";
+                return false;
+            }
+            const std::string 分层 = 根["tier"].get<std::string>();
+            if (!分层合法(分层))
+            {
+                错误 = "parallel.tier 只能是 all / fast / slow";
+                return false;
+            }
+            输出.defaults.tier = 分层;
         }
 
         //按包覆盖
@@ -571,6 +629,10 @@ namespace 银测
             默认["allow_gpu_shards"] = *全局.defaults.allow_gpu_shards;
         if (全局.defaults.groups.has_value())
             默认["groups"] = *全局.defaults.groups;
+        if (全局.defaults.slow_suites.has_value())
+            默认["slow_suites"] = *全局.defaults.slow_suites;
+        if (全局.defaults.tier.has_value())
+            默认["tier"] = *全局.defaults.tier;
         根["defaults"] = std::move(默认);
 
         //按包覆盖
@@ -593,6 +655,10 @@ namespace 银测
                 包["allow_gpu_shards"] = *覆盖.allow_gpu_shards;
             if (覆盖.groups.has_value())
                 包["groups"] = *覆盖.groups;
+            if (覆盖.slow_suites.has_value())
+                包["slow_suites"] = *覆盖.slow_suites;
+            if (覆盖.tier.has_value())
+                包["tier"] = *覆盖.tier;
             包表[项.first] = std::move(包);
         }
         根["packages"] = std::move(包表);
@@ -645,6 +711,10 @@ namespace 银测
                 结果.allow_gpu_shards = *覆盖->allow_gpu_shards;
             if (覆盖->groups.has_value())
                 结果.groups = *覆盖->groups;
+            if (覆盖->slow_suites.has_value())
+                结果.slow_suites = *覆盖->slow_suites;
+            if (覆盖->tier.has_value())
+                结果.tier = *覆盖->tier;
         };
         应用(&全局.defaults);
         应用(清单覆盖);
@@ -657,6 +727,7 @@ namespace 银测
         //取值兜底
         结果.jobs = (std::max)(1, (std::min)(结果.jobs, 256));
         结果.split = 拆分方式合法(结果.split) ? 结果.split : "none";
+        结果.tier = 分层合法(结果.tier) ? 结果.tier : "all";
         //显卡包默认不分片
         if (需要显卡 && !结果.allow_gpu_shards)
             结果.jobs = 1;
@@ -735,12 +806,95 @@ namespace 银测
             ++已选用例数;
         }
 
+        //过滤串无法与分层求交，同时使用会静默跑错集合
+        if (!过滤串覆盖.empty() && 配置.tier != "all")
+        {
+            错误 = "分层（tier）与 --filter 不能同时使用";
+            return false;
+        }
+
+        //—— 快慢分层筛选 ——
+        //slow 但未配置慢层清单：视为空层，直接跳过（空计划由调用方处理）
+        if (配置.tier == "slow" && 配置.slow_suites.empty())
+        {
+            输出.说明 = "分层 slow：未配置慢层套件，跳过";
+            return true;
+        }
+        //fast / slow：按慢层清单过滤已选套件
+        std::unordered_set<std::string> 分层保留;
+        const bool 分层过滤 = 配置.tier == "fast" || 配置.tier == "slow";
+        if (分层过滤)
+        {
+            for (const auto& 项 : 已选)
+            {
+                bool 慢层 = false;
+                for (const std::string& 规则 : 配置.slow_suites)
+                {
+                    if (套件匹配(项.first, 规则))
+                    {
+                        慢层 = true;
+                        break;
+                    }
+                }
+                const bool 保留 = 配置.tier == "fast" ? !慢层 : 慢层;
+                if (保留)
+                    分层保留.insert(项.first);
+            }
+
+            //重建已选与计数
+            std::unordered_map<std::string, std::unordered_set<std::string>> 新已选;
+            std::size_t 新计数 = 0;
+            for (auto& 项 : 已选)
+            {
+                if (分层保留.count(项.first) == 0)
+                    continue;
+                新计数 += 项.second.size();
+                新已选.emplace(项.first, std::move(项.second));
+            }
+            已选 = std::move(新已选);
+            已选用例数 = 新计数;
+
+            //分层后没有任何可执行用例
+            if (已选.empty())
+            {
+                输出.说明 = "分层 " + 配置.tier + "：没有任何可执行用例";
+                return true;
+            }
+        }
+
         const double 缺省 = 默认权重(权重);
+        //分层过滤时，显式分组只允许运行分层保留的套件
+        const std::unordered_set<std::string>* 仅限套件 = 分层过滤 ? &分层保留 : nullptr;
+
+        //按当前已选（含分层与 include/exclude 过滤）生成过滤串
+        auto 已选过滤串 = [&]()
+        {
+            std::vector<std::string> 片段;
+            for (const 套件清单项& 套件 : 套件表)
+            {
+                const auto 选 = 已选.find(套件.名称);
+                if (选 == 已选.end() || !套件通过(配置, 套件.名称))
+                    continue;
+                //整套件全选压缩
+                if (选->second.size() >= 套件.用例.size())
+                {
+                    片段.push_back(套件.名称 + ".*");
+                    continue;
+                }
+                //部分勾选逐条列出
+                for (const std::string& 用例名 : 套件.用例)
+                {
+                    if (选->second.count(用例名) != 0)
+                        片段.push_back(套件.名称 + "." + 用例名);
+                }
+            }
+            return 过滤片段_连接(片段);
+        };
 
         //显式分组优先（其本身就是过滤组合，可用于过滤串模式）
         if (配置.split == "explicit")
         {
-            if (!构建显式分组(套件表, 已选, 权重, 缺省, 配置, 输出, 错误))
+            if (!构建显式分组(套件表, 已选, 权重, 缺省, 配置, 仅限套件, 输出, 错误))
                 return false;
             拆分过长分片(输出, 8000);
             return true;
@@ -777,7 +931,7 @@ namespace 银测
         if (配置.split == "none" || 配置.jobs <= 1)
         {
             分片 片;
-            片.过滤串 = 过滤串_由用例生成(选中用例, 套件表);
+            片.过滤串 = 已选过滤串();
             for (const 套件清单项& 套件 : 套件表)
             {
                 const auto 命中 = 已选.find(套件.名称);

@@ -1180,8 +1180,6 @@ namespace 银测
             //运行状态胶囊
             ImGui::BeginGroup();
             状态胶囊(runner.is_running() ? "运行中" : "空闲", runner.is_running() ? 主色 : 次要色);
-            ImGui::SameLine(0.0f, 10.0f);
-            ImGui::TextColored(次要色, "已推进 %llu 帧", static_cast<unsigned long long>(运行状态 ? 运行状态->frames : 0u));
             ImGui::EndGroup();
 
             ImGui::TableSetColumnIndex(1);

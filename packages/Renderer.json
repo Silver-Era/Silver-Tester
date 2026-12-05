@@ -18,6 +18,16 @@
     "jobs": 3,
     "split": "suite",
     "weighted": true,
-    "allow_gpu_shards": true
+    "allow_gpu_shards": true,
+    "slow_suites": [
+      "Renderer_Asset_Load_Test",
+      "Renderer_Visible_Test",
+      "Renderer_Ui_Perf_Test",
+      "Renderer_Gpu_Test",
+      "Renderer_Thread_Threshold_Test",
+      "Renderer_Ui_Atlas_Limit_Test",
+      "Renderer_Ui_Atlas_Grow_Test",
+      "Renderer_Cache_Shadow_Test"
+    ]
   }
 }

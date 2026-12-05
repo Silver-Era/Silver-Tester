@@ -548,8 +548,12 @@ namespace 银测
 
             for (const auto& 轮 : 轮次集)
             {
-                std::printf("第 %d 轮：用例 %d / 通过 %d / 失败 %d / 跳过 %d   %lld ms\n",
-                    轮.round, 轮.total, 轮.passed, 轮.failed, 轮.skipped,
+                std::printf("第 %llu 轮：用例 %llu / 通过 %llu / 失败 %llu / 跳过 %llu   %lld ms\n",
+                    static_cast<unsigned long long>(轮.round),
+                    static_cast<unsigned long long>(轮.total),
+                    static_cast<unsigned long long>(轮.passed),
+                    static_cast<unsigned long long>(轮.failed),
+                    static_cast<unsigned long long>(轮.skipped),
                     static_cast<long long>(轮.elapsed_ms));
             }
 
@@ -599,10 +603,10 @@ namespace 银测
                 汇总["ms"] = 0;
                 for (const auto& 轮 : 轮次集)
                 {
-                    汇总["total"] = 汇总["total"].get<int>() + 轮.total;
-                    汇总["passed"] = 汇总["passed"].get<int>() + 轮.passed;
-                    汇总["failed"] = 汇总["failed"].get<int>() + 轮.failed;
-                    汇总["skipped"] = 汇总["skipped"].get<int>() + 轮.skipped;
+                    汇总["total"] = 汇总["total"].get<uint64_t>() + 轮.total;
+                    汇总["passed"] = 汇总["passed"].get<uint64_t>() + 轮.passed;
+                    汇总["failed"] = 汇总["failed"].get<uint64_t>() + 轮.failed;
+                    汇总["skipped"] = 汇总["skipped"].get<uint64_t>() + 轮.skipped;
                     汇总["ms"] = 汇总["ms"].get<long long>() + 轮.elapsed_ms;
                 }
                 根["summary"] = 汇总;

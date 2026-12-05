@@ -43,7 +43,7 @@ namespace 银测
         //本地时间（YYYY-MM-DD HH:MM:SS）
         std::string 时间;
         //轮次号
-        int 轮号 = 0;
+        uint64_t 轮号 = 0;
         //本轮总耗时（毫秒）
         int64_t 耗时毫秒 = 0;
         //本轮汇总
@@ -64,15 +64,15 @@ namespace 银测
         //时间
         std::string 时间;
         //轮次号
-        int 轮号 = 0;
+        uint64_t 轮号 = 0;
         //用例总数
-        int 总数 = 0;
+        uint64_t 总数 = 0;
         //通过数
-        int 通过 = 0;
+        uint64_t 通过 = 0;
         //失败数
-        int 失败 = 0;
+        uint64_t 失败 = 0;
         //跳过数
-        int 跳过 = 0;
+        uint64_t 跳过 = 0;
         //耗时（毫秒）
         int64_t 耗时毫秒 = 0;
     };

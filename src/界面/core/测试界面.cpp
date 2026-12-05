@@ -33,12 +33,8 @@ namespace 银测
     //文件内部工具
     namespace
     {
-        //界面可见的最大输出行数
-        const int 输出上限 = 400;
-        //界面可见的最大用例结果行数
-        const int 结果上限 = 400;
         //失败用例重跑清单上限（避免超长清单）
-        const int 失败清单上限 = 200;
+        constexpr std::size_t 失败清单上限 = 200;
 
         //—— 主题色 ——
         const ImVec4 主色(0.31f, 0.82f, 1.00f, 1.00f);
@@ -170,9 +166,9 @@ namespace 银测
         //套件聚合统计（用于选择树的彩色状态点）
         struct 套件统计
         {
-            int 通过 = 0;
-            int 失败 = 0;
-            int 跳过 = 0;
+            uint64_t 通过 = 0;
+            uint64_t 失败 = 0;
+            uint64_t 跳过 = 0;
         };
 
         //关键词匹配（空关键词视为命中）
@@ -192,7 +188,7 @@ namespace 银测
                 if (用例.status != Case_Status::Failed)
                     continue;
                 清单.push_back(用例.suite + "." + 用例.name);
-                if (static_cast<int>(清单.size()) >= 失败清单上限)
+                if (清单.size() >= 失败清单上限)
                     break;
             }
             return 清单;
@@ -485,6 +481,8 @@ namespace 银测
             static std::string 已读条目;
             static std::vector<std::string> 代码行表;
             static bool 代码读取成功 = false;
+            //长代码行是否自动换行
+            static bool 自动换行 = false;
 
             //取条目表快照（未扫描完成时为空表）
             const 用例源码条目表 快照 = 用例源码索引_快照();
@@ -554,8 +552,14 @@ namespace 银测
             //主体两栏：左清单 / 右代码
             const float 栏间距 = 10.0f;
             const float 主体宽度 = ImGui::GetContentRegionAvail().x;
-            const float 左栏宽 = (std::clamp)(主体宽度 * 0.34f, 320.0f, 560.0f);
-            const float 右栏宽 = (std::max)(主体宽度 - 左栏宽 - 栏间距, 300.0f);
+            float 左栏宽 = (std::clamp)(主体宽度 * 0.34f, 320.0f, 560.0f);
+            float 右栏宽 = 主体宽度 - 左栏宽 - 栏间距;
+            //窗口过窄时按比例压缩左栏，保证右侧代码区完整可见
+            if (右栏宽 < 300.0f)
+            {
+                左栏宽 = 主体宽度 * 0.42f;
+                右栏宽 = (std::max)(主体宽度 - 左栏宽 - 栏间距, 1.0f);
+            }
 
             卡片样式压入();
             ImGui::BeginChild("##用例清单", ImVec2(左栏宽, 0.0f), ImGuiChildFlags_Borders);
@@ -651,6 +655,8 @@ namespace 银测
                 {
                     const 用例源码条目& 条目 = 条目表[static_cast<std::size_t>(选中条目)];
                     卡片标题(条目.用例.c_str(), 条目.套件.c_str());
+                    ImGui::Checkbox("自动换行", &自动换行);
+                    ImGui::SameLine();
                     ImGui::TextColored(次要色, "文件 %s · 第 %d–%d 行 · 共 %d 行 · 宏 %s",
                         条目.显示路径.c_str(), 条目.起始行, 条目.结束行,
                         条目.行数, 条目.宏名.c_str());
@@ -669,16 +675,24 @@ namespace 银测
                         ImGui::TextColored(失败色, "源码文件读取失败：%s", 条目.显示路径.c_str());
                     else
                     {
-                        ImGui::BeginChild("##代码滚动", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+                        //长行不换行时提供横向滚动
+                        ImGui::BeginChild("##代码滚动", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
+                            自动换行 ? ImGuiWindowFlags_None : ImGuiWindowFlags_HorizontalScrollbar);
                         for (int 行号 = 条目.起始行; 行号 <= 条目.结束行; ++行号)
                         {
                             //文件行数不足（扫描后文件被改动）时跳过
                             if (行号 < 1 || 行号 > static_cast<int>(代码行表.size()))
                                 continue;
-                            ImGui::TextColored(次要色, "%5d", 行号);
-                            ImGui::SameLine(0.0f, 10.0f);
-                            ImGui::TextUnformatted(
-                                代码行表[static_cast<std::size_t>(行号 - 1)].c_str());
+                            if (自动换行)
+                                ImGui::TextWrapped("%5d  %s", 行号,
+                                    代码行表[static_cast<std::size_t>(行号 - 1)].c_str());
+                            else
+                            {
+                                ImGui::TextColored(次要色, "%5d", 行号);
+                                ImGui::SameLine(0.0f, 10.0f);
+                                ImGui::TextUnformatted(
+                                    代码行表[static_cast<std::size_t>(行号 - 1)].c_str());
+                            }
                         }
                         ImGui::EndChild();
                     }
@@ -704,6 +718,12 @@ namespace 银测
             if (!已取状态 || (上次扫描中 && !扫描中))
             {
                 包状态表 = 源码追踪_包状态快照();
+                //包顺序按标识稳定排序，避免哈希容器顺序抖动
+                std::sort(包状态表.begin(), 包状态表.end(),
+                    [](const 包追踪状态& 左, const 包追踪状态& 右)
+                    {
+                        return 左.包标识 < 右.包标识;
+                    });
                 已取状态 = true;
             }
             上次扫描中 = 扫描中;
@@ -766,15 +786,19 @@ namespace 银测
                             for (const std::string& 文件 : 包状态.包级变更)
                                 ImGui::BulletText("%s", 文件.c_str());
                         }
-                        //失效套件与各自变更文件
-                        bool 有失效 = false;
+                        //失效套件与各自变更文件（套件名排序，避免哈希容器顺序抖动）
+                        std::vector<std::string> 失效套件名;
                         for (const auto& 项 : 包状态.套件表)
                         {
-                            if (!项.second.可能失效)
-                                continue;
-                            有失效 = true;
-                            ImGui::TextColored(跳过色, "  套件 %s", 项.first.c_str());
-                            for (const std::string& 文件 : 项.second.变更文件)
+                            if (项.second.可能失效)
+                                失效套件名.push_back(项.first);
+                        }
+                        std::sort(失效套件名.begin(), 失效套件名.end());
+                        bool 有失效 = !失效套件名.empty();
+                        for (const std::string& 套件名 : 失效套件名)
+                        {
+                            ImGui::TextColored(跳过色, "  套件 %s", 套件名.c_str());
+                            for (const std::string& 文件 : 包状态.套件表.at(套件名).变更文件)
                                 ImGui::BulletText("%s", 文件.c_str());
                         }
                         //包级与套件均无变更
@@ -908,8 +932,14 @@ namespace 银测
 
             const float 栏间距 = 10.0f;
             const float 主体宽度 = ImGui::GetContentRegionAvail().x;
-            const float 左栏宽 = (std::clamp)(主体宽度 * 0.32f, 320.0f, 520.0f);
-            const float 右栏宽 = (std::max)(主体宽度 - 左栏宽 - 栏间距, 300.0f);
+            float 左栏宽 = (std::clamp)(主体宽度 * 0.32f, 320.0f, 520.0f);
+            float 右栏宽 = 主体宽度 - 左栏宽 - 栏间距;
+            //窗口过窄时按比例压缩左栏，保证右侧详情完整可见
+            if (右栏宽 < 300.0f)
+            {
+                左栏宽 = 主体宽度 * 0.40f;
+                右栏宽 = (std::max)(主体宽度 - 左栏宽 - 栏间距, 1.0f);
+            }
 
             //左栏：历史列表
             卡片样式压入();
@@ -957,10 +987,13 @@ namespace 银测
                 else
                 {
                     卡片标题("历史详情", 当前记录.时间.c_str());
-                    ImGui::TextColored(次要色, "第 %d 轮 · %s · 主机 %s · 总耗时 %.2f s",
-                        当前记录.轮号, 当前记录.环境.构建配置.c_str(),
+                    ImGui::PushStyleColor(ImGuiCol_Text, 次要色);
+                    ImGui::TextWrapped("第 %llu 轮 · %s · 主机 %s · 总耗时 %.2f s",
+                        static_cast<unsigned long long>(当前记录.轮号),
+                        当前记录.环境.构建配置.c_str(),
                         当前记录.环境.主机名.c_str(),
                         static_cast<double>(当前记录.耗时毫秒) / 1000.0);
+                    ImGui::PopStyleColor();
                     ImGui::Spacing();
 
                     //统计胶囊
@@ -1083,15 +1116,15 @@ namespace 银测
         //是否已按不可用层级做过默认隔离（整层取消勾选）
         static bool 不可用已隔离 = false;
 
-        //每帧取只读快照
+        //每帧取只读快照（不限量：结果与输出交给表格裁剪器渲染）
         std::vector<Case_Result> 用例表;
-        runner.cases_snapshot(用例表, 结果上限);
+        runner.cases_snapshot(用例表);
         std::vector<Round_Summary> 轮次表;
         runner.rounds_snapshot(轮次表);
         std::vector<Output_Line> 输出表;
-        runner.output_tail(输出表, 输出上限);
-        int 已完成 = 0;
-        int 总数 = 0;
+        runner.output_tail(输出表);
+        uint64_t 已完成 = 0;
+        uint64_t 总数 = 0;
         runner.progress_get(已完成, 总数);
 
         //层级可用状态：首次进入（或点「重新检测」后）读取；首次读到不可用层级时默认整层取消勾选
@@ -1111,37 +1144,29 @@ namespace 银测
             }
         }
         //不可用层级数（顶部提示与左栏隔离区共用）
-        int 不可用层数 = 0;
+        uint64_t 不可用层数 = 0;
         for (const Layer_Version_State& 状态 : 层级状态)
         {
             if (状态.outdated)
                 ++不可用层数;
         }
 
-        //统计当前快照中的状态计数
-        int 通过数 = 0;
-        int 失败数 = 0;
-        int 跳过数 = 0;
+        //统计当前快照中的状态计数（总计数来自运行器，避免受结果缓冲上限影响）
+        uint64_t 通过数 = 0;
+        uint64_t 失败数 = 0;
+        uint64_t 跳过数 = 0;
+        runner.counts_get(通过数, 失败数, 跳过数);
         //按套件聚合结果（用于选择树的实时状态点）
         std::unordered_map<std::string, 套件统计> 套件结果;
         for (const Case_Result& 用例 : 用例表)
         {
             套件统计& 统计 = 套件结果[用例.suite];
             if (用例.status == Case_Status::Passed)
-            {
-                ++通过数;
                 ++统计.通过;
-            }
             else if (用例.status == Case_Status::Failed)
-            {
-                ++失败数;
                 ++统计.失败;
-            }
             else
-            {
-                ++跳过数;
                 ++统计.跳过;
-            }
         }
 
         //—— 顶部：状态 + 进度 ——
@@ -1165,11 +1190,11 @@ namespace 银测
             const std::string 进度文本 = (总数 == 0 && 已完成 == 0)
                 ? "等待运行" : (std::to_string(已完成) + " / " + std::to_string(总数));
             渐变进度条(进度, 进度文本);
-            ImGui::TextColored(成功色, "通过 %d", 通过数);
+            ImGui::TextColored(成功色, "通过 %llu", static_cast<unsigned long long>(通过数));
             ImGui::SameLine(0.0f, 18.0f);
-            ImGui::TextColored(失败色, "失败 %d", 失败数);
+            ImGui::TextColored(失败色, "失败 %llu", static_cast<unsigned long long>(失败数));
             ImGui::SameLine(0.0f, 18.0f);
-            ImGui::TextColored(跳过色, "跳过 %d", 跳过数);
+            ImGui::TextColored(跳过色, "跳过 %llu", static_cast<unsigned long long>(跳过数));
             ImGui::SameLine(0.0f, 18.0f);
             ImGui::TextColored(次要色, "本轮耗时 %lld ms",
                 static_cast<long long>(轮次表.empty() ? 0 : 轮次表.back().elapsed_ms));
@@ -1237,8 +1262,8 @@ namespace 银测
         //测试包状态提示：缺失或列举失败时，常驻提醒
         if (不可用层数 > 0)
             ImGui::TextColored(失败色,
-                "提示：%d 个测试层级不可用（测试包缺失或列举失败），已在左栏隔离；重建对应测试工程后点「重新检测」",
-                不可用层数);
+                "提示：%llu 个测试层级不可用（测试包缺失或列举失败），已在左栏隔离；重建对应测试工程后点「重新检测」",
+                static_cast<unsigned long long>(不可用层数));
 
         //源码追踪：后台扫描中优先提示
         if (源码追踪_是否扫描中())
@@ -1285,9 +1310,16 @@ namespace 银测
             */
             const float 栏间距 = 10.0f;
             const float 主体宽度 = ImGui::GetContentRegionAvail().x;
-            const float 左栏宽 = (std::clamp)(主体宽度 * 0.40f, 430.0f, 760.0f);
-            const float 右栏宽 = (std::clamp)(主体宽度 * 0.23f, 280.0f, 420.0f);
-            const float 中栏宽 = (std::max)(主体宽度 - 左栏宽 - 右栏宽 - 栏间距 * 2.0f, 240.0f);
+            float 左栏宽 = (std::clamp)(主体宽度 * 0.40f, 430.0f, 760.0f);
+            float 右栏宽 = (std::clamp)(主体宽度 * 0.23f, 280.0f, 420.0f);
+            float 中栏宽 = 主体宽度 - 左栏宽 - 右栏宽 - 栏间距 * 2.0f;
+            //窗口过窄导致三栏最小宽度放不下时按比例压缩，避免右侧详情被裁切
+            if (中栏宽 < 240.0f)
+            {
+                左栏宽 = 主体宽度 * 0.42f;
+                右栏宽 = 主体宽度 * 0.24f;
+                中栏宽 = (std::max)(主体宽度 - 左栏宽 - 右栏宽 - 栏间距 * 2.0f, 1.0f);
+            }
 
             //左栏：测试范围
             卡片样式压入();
@@ -1378,8 +1410,20 @@ namespace 银测
                 卡片标题("运行总览", "当前轮结果");
                 ImGui::Checkbox("只看失败", &只看失败);
                 ImGui::SameLine(0.0f, 16.0f);
-                ImGui::TextColored(次要色, "结果 %d 条", static_cast<int>(用例表.size()));
+                ImGui::TextColored(次要色, "结果 %llu 条",
+                    static_cast<unsigned long long>(用例表.size()));
                 ImGui::Separator();
+
+                //可见行（只看失败时过滤；保留快照索引供右侧详情联动）
+                std::vector<std::size_t> 可见行;
+                可见行.reserve(用例表.size());
+                for (std::size_t 序号 = 0; 序号 < 用例表.size(); ++序号)
+                {
+                    //只看失败时跳过非失败用例
+                    if (只看失败 && 用例表[序号].status != Case_Status::Failed)
+                        continue;
+                    可见行.push_back(序号);
+                }
 
                 if (ImGui::BeginTable("##结果表", 3,
                     ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp))
@@ -1387,28 +1431,42 @@ namespace 银测
                     ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, 72.0f);
                     ImGui::TableSetupColumn("用例", ImGuiTableColumnFlags_WidthStretch);
                     ImGui::TableSetupColumn("耗时", ImGuiTableColumnFlags_WidthFixed, 82.0f);
+                    ImGui::TableSetupScrollFreeze(0, 1);
                     ImGui::TableHeadersRow();
-                    for (int 序号 = 0; 序号 < static_cast<int>(用例表.size()); ++序号)
+
+                    //结果集较大时只绘制可见行，避免每帧提交全部条目
+                    ImGuiListClipper 裁剪;
+                    裁剪.Begin(static_cast<int>(可见行.size()));
+                    while (裁剪.Step())
                     {
-                        const Case_Result& 用例 = 用例表[static_cast<std::size_t>(序号)];
-                        //只看失败时过滤
-                        if (只看失败 && 用例.status != Case_Status::Failed)
-                            continue;
-                        ImGui::TableNextRow();
-                        ImGui::TableSetColumnIndex(0);
-                        //不稳定用例单独用琥珀色标识
-                        if (用例.不稳定)
-                            状态胶囊("不稳定", 跳过色);
-                        else
-                            状态胶囊(状态文字(用例.status), 状态色(用例.status));
-                        ImGui::TableSetColumnIndex(1);
-                        //行选中（用于失败详情）
-                        const std::string 行标签 = 用例.suite + "." + 用例.name;
-                        if (ImGui::Selectable(行标签.c_str(), 选中结果 == 序号,
-                            ImGuiSelectableFlags_SpanAllColumns))
-                            选中结果 = 序号;
-                        ImGui::TableSetColumnIndex(2);
-                        ImGui::TextColored(次要色, "%lld ms", static_cast<long long>(用例.elapsed_ms));
+                        for (int 行 = 裁剪.DisplayStart; 行 < 裁剪.DisplayEnd; ++行)
+                        {
+                            const std::size_t 序号 = 可见行[static_cast<std::size_t>(行)];
+                            const Case_Result& 用例 = 用例表[序号];
+                            ImGui::PushID(static_cast<int>(序号));
+                            ImGui::TableNextRow();
+                            ImGui::TableSetColumnIndex(0);
+                            //不稳定用例单独用琥珀色标识
+                            if (用例.不稳定)
+                                状态胶囊("不稳定", 跳过色);
+                            else
+                                状态胶囊(状态文字(用例.status), 状态色(用例.status));
+                            ImGui::TableSetColumnIndex(1);
+                            //行选中（用于失败详情）
+                            const std::string 行标签 = 用例.suite + "." + 用例.name;
+                            const float 可用宽 = ImGui::GetContentRegionAvail().x;
+                            if (ImGui::Selectable(行标签.c_str(), 选中结果 == static_cast<int>(序号),
+                                ImGuiSelectableFlags_SpanAllColumns))
+                                选中结果 = static_cast<int>(序号);
+                            //超宽用例名悬停显示全文
+                            if (ImGui::IsItemHovered() &&
+                                ImGui::CalcTextSize(行标签.c_str()).x > 可用宽)
+                                ImGui::SetTooltip("%s", 行标签.c_str());
+                            ImGui::TableSetColumnIndex(2);
+                            ImGui::TextColored(次要色, "%lld ms",
+                                static_cast<long long>(用例.elapsed_ms));
+                            ImGui::PopID();
+                        }
                     }
                     ImGui::EndTable();
                 }
@@ -1441,7 +1499,12 @@ namespace 银测
                     {
                         ImGui::BeginChild("##失败详情", ImVec2(0.0f, 130.0f), ImGuiChildFlags_Borders);
                         for (const std::string& 消息 : 选中用例.failures)
-                            ImGui::TextColored(失败色, "%s", 消息.c_str());
+                        {
+                            //失败信息可能很长，按栏宽换行避免右侧裁切
+                            ImGui::PushStyleColor(ImGuiCol_Text, 失败色);
+                            ImGui::TextWrapped("%s", 消息.c_str());
+                            ImGui::PopStyleColor();
+                        }
                         ImGui::EndChild();
                     }
                 }
@@ -1461,11 +1524,12 @@ namespace 银测
                     const ImVec2 尺寸(ImGui::GetContentRegionAvail().x, 18.0f);
                     ImGui::InvisibleButton(("##轮" + std::to_string(汇总.round)).c_str(), 尺寸);
                     ImDrawList* 列表 = ImGui::GetWindowDrawList();
-                    const float 总 = static_cast<float>((std::max)(汇总.total, 1));
+                    const float 总 = static_cast<float>((std::max)(汇总.total,
+                        static_cast<uint64_t>(1)));
                     float 偏移 = 0.0f;
                     //通过 / 失败 / 跳过 三段
                     const int 段数 = 3;
-                    const int 数量[段数] = { 汇总.passed, 汇总.failed, 汇总.skipped };
+                    const uint64_t 数量[段数] = { 汇总.passed, 汇总.failed, 汇总.skipped };
                     const ImVec4 段色[段数] = { 成功色, 失败色, 跳过色 };
                     for (int 段 = 0; 段 < 段数; ++段)
                     {
@@ -1477,9 +1541,15 @@ namespace 银测
                         偏移 += 宽;
                     }
                     ImGui::SetCursorScreenPos(ImVec2(起点.x, 起点.y + 9.0f));
-                    ImGui::TextColored(次要色, "第 %d 轮 · 通过 %d / 失败 %d / 跳过 %d · %lld ms",
-                        汇总.round, 汇总.passed, 汇总.failed, 汇总.skipped,
+                    ImGui::PushStyleColor(ImGuiCol_Text, 次要色);
+                    ImGui::TextWrapped(
+                        "第 %llu 轮 · 通过 %llu / 失败 %llu / 跳过 %llu · %lld ms",
+                        static_cast<unsigned long long>(汇总.round),
+                        static_cast<unsigned long long>(汇总.passed),
+                        static_cast<unsigned long long>(汇总.failed),
+                        static_cast<unsigned long long>(汇总.skipped),
                         static_cast<long long>(汇总.elapsed_ms));
+                    ImGui::PopStyleColor();
                 }
 
                 ImGui::Separator();
@@ -1497,24 +1567,34 @@ namespace 银测
             卡片标题("gtest 输出镜像", "与控制台同风格");
             ImGui::Checkbox("自动滚动", &自动滚动);
             ImGui::SameLine(0.0f, 16.0f);
-            ImGui::TextColored(次要色, "%d 行", static_cast<int>(输出表.size()));
+            ImGui::TextColored(次要色, "%llu 行",
+                static_cast<unsigned long long>(输出表.size()));
             ImGui::SameLine(0.0f);
-            ImGui::BeginChild("##输出镜像", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+            ImGui::BeginChild("##输出镜像", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
+                ImGuiWindowFlags_HorizontalScrollbar);
             {
-                for (const Output_Line& 行 : 输出表)
+                //绘制前记录是否贴底：用户上翻时不强制跟随新输出
+                const bool 贴底 = ImGui::GetScrollY() + 4.0f >= ImGui::GetScrollMaxY();
+                ImGuiListClipper 裁剪;
+                裁剪.Begin(static_cast<int>(输出表.size()));
+                while (裁剪.Step())
                 {
-                    ImVec4 颜色(0.86f, 0.92f, 1.0f, 1.0f);
-                    if (行.level == 3)
-                        颜色 = 失败色;
-                    else if (行.level == 2)
-                        颜色 = 成功色;
-                    else if (行.level == 4)
-                        颜色 = 跳过色;
-                    else if (行.level == 0)
-                        颜色 = 次要色;
-                    ImGui::TextColored(颜色, "%s", 行.text.c_str());
+                    for (int 行号 = 裁剪.DisplayStart; 行号 < 裁剪.DisplayEnd; ++行号)
+                    {
+                        const Output_Line& 行 = 输出表[static_cast<std::size_t>(行号)];
+                        ImVec4 颜色(0.86f, 0.92f, 1.0f, 1.0f);
+                        if (行.level == 3)
+                            颜色 = 失败色;
+                        else if (行.level == 2)
+                            颜色 = 成功色;
+                        else if (行.level == 4)
+                            颜色 = 跳过色;
+                        else if (行.level == 0)
+                            颜色 = 次要色;
+                        ImGui::TextColored(颜色, "%s", 行.text.c_str());
+                    }
                 }
-                if (自动滚动)
+                if (自动滚动 && 贴底)
                     ImGui::SetScrollHereY(1.0f);
             }
             ImGui::EndChild();
@@ -1609,7 +1689,9 @@ namespace 银测
         }
 
         //退出键只在按下沿生效（repeat=false），按住 Esc 不会逐帧退出
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        //输入框聚焦时 Esc 用于取消输入，不触发退出
+        ImGuiIO& io = ImGui::GetIO();
+        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             exit_requested = true;
     }
 }

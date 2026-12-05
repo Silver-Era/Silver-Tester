@@ -117,7 +117,7 @@ namespace 银测
         {
             const std::size_t 位置 = 行.find("Running ");
             if (位置 != std::string::npos)
-                总数 = std::atoi(行.c_str() + 位置 + 8);
+                总数 = std::strtoull(行.c_str() + 位置 + 8, nullptr, 10);
         }
 
         //新用例开始
@@ -212,7 +212,7 @@ namespace 银测
     }
 
     //gtest 报告的总用例数
-    int 流式控制台解析器::总数获取(void) const
+    uint64_t 流式控制台解析器::总数获取(void) const
     {
         return 总数;
     }

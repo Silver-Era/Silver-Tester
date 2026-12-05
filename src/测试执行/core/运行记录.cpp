@@ -386,11 +386,11 @@ namespace 银测
             运行记录索引项 索引项;
             索引项.路径 = 编码_utf8到路径(项.value("path", std::string{}));
             索引项.时间 = 项.value("time", std::string{});
-            索引项.轮号 = 项.value("round", 0);
-            索引项.总数 = 项.value("total", 0);
-            索引项.通过 = 项.value("passed", 0);
-            索引项.失败 = 项.value("failed", 0);
-            索引项.跳过 = 项.value("skipped", 0);
+            索引项.轮号 = 项.value("round", static_cast<uint64_t>(0));
+            索引项.总数 = 项.value("total", static_cast<uint64_t>(0));
+            索引项.通过 = 项.value("passed", static_cast<uint64_t>(0));
+            索引项.失败 = 项.value("failed", static_cast<uint64_t>(0));
+            索引项.跳过 = 项.value("skipped", static_cast<uint64_t>(0));
             索引项.耗时毫秒 = 项.value("ms", static_cast<int64_t>(0));
             列表.push_back(std::move(索引项));
         }
@@ -426,17 +426,17 @@ namespace 银测
         记录 = 运行记录{};
         记录.格式版本 = 根.value("schema", 1);
         记录.时间 = 根.value("time", std::string{});
-        记录.轮号 = 根.value("round", 0);
+        记录.轮号 = 根.value("round", static_cast<uint64_t>(0));
         记录.耗时毫秒 = 根.value("elapsed_ms", static_cast<int64_t>(0));
 
         if (根.contains("summary"))
         {
             const nlohmann::json& 汇总 = 根["summary"];
-            记录.汇总.total = 汇总.value("total", 0);
-            记录.汇总.passed = 汇总.value("passed", 0);
-            记录.汇总.failed = 汇总.value("failed", 0);
-            记录.汇总.skipped = 汇总.value("skipped", 0);
-            记录.汇总.不稳定数 = 汇总.value("flaky", 0);
+            记录.汇总.total = 汇总.value("total", static_cast<uint64_t>(0));
+            记录.汇总.passed = 汇总.value("passed", static_cast<uint64_t>(0));
+            记录.汇总.failed = 汇总.value("failed", static_cast<uint64_t>(0));
+            记录.汇总.skipped = 汇总.value("skipped", static_cast<uint64_t>(0));
+            记录.汇总.不稳定数 = 汇总.value("flaky", static_cast<uint64_t>(0));
             记录.汇总.elapsed_ms = 汇总.value("ms", static_cast<int64_t>(0));
             记录.汇总.round = 记录.轮号;
         }

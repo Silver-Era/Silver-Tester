@@ -38,17 +38,17 @@ namespace 银测
     struct Round_Summary
     {
         //轮次号（从 1 开始）
-        int round = 0;
+        uint64_t round = 0;
         //用例总数
-        int total = 0;
+        uint64_t total = 0;
         //通过数
-        int passed = 0;
+        uint64_t passed = 0;
         //失败数
-        int failed = 0;
+        uint64_t failed = 0;
         //跳过数
-        int skipped = 0;
+        uint64_t skipped = 0;
         //不稳定用例数（首轮失败、重试通过）
-        int 不稳定数 = 0;
+        uint64_t 不稳定数 = 0;
         //总耗时（毫秒）
         int64_t elapsed_ms = 0;
     };

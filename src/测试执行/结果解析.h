@@ -1,6 +1,7 @@
 //结果解析 —— 声明（gtest 列举文本与控制台输出解析）
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -58,7 +59,7 @@ namespace 银测
         //输出结束收尾（未闭合的用例按失败处理）
         void 收尾(void);
         //gtest 报告的总用例数（0 表示尚未解析到）
-        int 总数获取(void) const;
+        uint64_t 总数获取(void) const;
 
     private:
         //当前是否有用例处于打开状态
@@ -70,6 +71,6 @@ namespace 银测
         //已完成用例
         std::vector<用例结果> 已完成;
         //gtest 报告的总用例数
-        int 总数 = 0;
+        uint64_t 总数 = 0;
     };
 }

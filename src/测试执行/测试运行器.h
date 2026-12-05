@@ -19,15 +19,15 @@ namespace 银测
     struct 包汇总
     {
         //执行的套件数
-        int 套件数 = 0;
+        uint64_t 套件数 = 0;
         //用例总数
-        int 用例数 = 0;
+        uint64_t 用例数 = 0;
         //通过数
-        int 通过数 = 0;
+        uint64_t 通过数 = 0;
         //失败数
-        int 失败数 = 0;
+        uint64_t 失败数 = 0;
         //跳过数
-        int 跳过数 = 0;
+        uint64_t 跳过数 = 0;
         //总耗时（秒）
         double 秒 = 0.0;
     };
@@ -47,7 +47,7 @@ namespace 银测
     //单用例实时通知
     using 用例回调 = std::function<void(const 用例结果&)>;
     //总用例数通知（gtest 报告 Running N tests 时触发）
-    using 总数回调 = std::function<void(int)>;
+    using 总数回调 = std::function<void(uint64_t)>;
 
     //执行一个测试包（过滤串为空表示全跑）
     //用例通知 / 总数通知：可选，用于边跑边刷新界面
@@ -98,13 +98,18 @@ namespace 银测
 
         //—— 只读快照 ——
         //取当前轮进度（完成数 / 总数）
-        void progress_get(int& completed_out, int& total_out) const;
+        void progress_get(uint64_t& completed_out, uint64_t& total_out) const;
+        //取当前轮各状态计数（不受结果快照上限影响）
+        void counts_get(uint64_t& passed_out, uint64_t& failed_out,
+            uint64_t& skipped_out) const;
         //取轮次汇总拷贝
         void rounds_snapshot(std::vector<Round_Summary>& rounds_out) const;
-        //取用例结果拷贝（限量）
-        void cases_snapshot(std::vector<Case_Result>& cases_out, int max_count) const;
-        //取输出尾部拷贝（限量）
-        void output_tail(std::vector<Output_Line>& lines_out, int max_count) const;
+        //取用例结果拷贝（默认不限量）
+        void cases_snapshot(std::vector<Case_Result>& cases_out,
+            uint64_t max_count = UINT64_MAX) const;
+        //取输出尾部拷贝（默认不限量）
+        void output_tail(std::vector<Output_Line>& lines_out,
+            uint64_t max_count = UINT64_MAX) const;
         //取包级错误（超时 / 崩溃 / 无法启动）
         std::vector<std::string> errors_snapshot(void) const;
         //取本轮回合中无失败、无包级错误的包标识
@@ -143,8 +148,12 @@ namespace 银测
         //上一轮退出码
         int exit_code_ = 0;
         //当前轮进度
-        int completed_ = 0;
-        int total_ = 0;
+        uint64_t completed_ = 0;
+        uint64_t total_ = 0;
+        //当前轮状态计数（不受结果缓冲上限影响）
+        uint64_t 通过计数_ = 0;
+        uint64_t 失败计数_ = 0;
+        uint64_t 跳过计数_ = 0;
         //轮次历史
         std::vector<Round_Summary> rounds_;
         //用例结果

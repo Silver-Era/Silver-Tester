@@ -26,9 +26,9 @@ namespace 银测
     namespace
     {
         //输出行缓冲上限
-        const int 输出上限 = 2000;
+        constexpr std::size_t 输出上限 = 2000;
         //用例结果缓冲上限
-        const int 结果上限 = 10000;
+        constexpr std::size_t 结果上限 = 10000;
 
         //取文本末尾若干字符（用于错误提示附带输出）
         std::string 尾部_截取(const std::string& 文本, size_t 上限)
@@ -103,9 +103,9 @@ namespace 银测
             if (错误流)
                 return;
 
-            const int 旧总数 = 解析器.总数获取();
+            const uint64_t 旧总数 = 解析器.总数获取();
             解析器.行喂入(行);
-            const int 新总数 = 解析器.总数获取();
+            const uint64_t 新总数 = 解析器.总数获取();
             //首次解析到总数时通知
             if (新总数 > 0 && 新总数 != 旧总数 && 总数通知)
                 总数通知(新总数);
@@ -174,8 +174,8 @@ namespace 银测
             else
                 ++汇总.跳过数;
         }
-        汇总.用例数 = static_cast<int>(输出.size());
-        汇总.套件数 = static_cast<int>(套件集.size());
+        汇总.用例数 = static_cast<uint64_t>(输出.size());
+        汇总.套件数 = static_cast<uint64_t>(套件集.size());
 
         //被停止：保留已产出的部分结果，不按错误处理
         if (执行.已停止)
@@ -277,6 +277,9 @@ namespace 银测
         errors_.clear();
         completed_ = 0;
         total_ = 0;
+        通过计数_ = 0;
+        失败计数_ = 0;
+        跳过计数_ = 0;
         exit_code_ = 0;
         elapsed_ms_ = 0;
     }
@@ -326,11 +329,20 @@ namespace 银测
         return exit_code_;
     }
 
-    void Test_Runner::progress_get(int& completed_out, int& total_out) const
+    void Test_Runner::progress_get(uint64_t& completed_out, uint64_t& total_out) const
     {
         std::lock_guard<std::mutex> 锁(mtx_);
         completed_out = completed_;
         total_out = total_;
+    }
+
+    void Test_Runner::counts_get(uint64_t& passed_out, uint64_t& failed_out,
+        uint64_t& skipped_out) const
+    {
+        std::lock_guard<std::mutex> 锁(mtx_);
+        passed_out = 通过计数_;
+        failed_out = 失败计数_;
+        skipped_out = 跳过计数_;
     }
 
     void Test_Runner::rounds_snapshot(std::vector<Round_Summary>& rounds_out) const
@@ -339,24 +351,26 @@ namespace 银测
         rounds_out = rounds_;
     }
 
-    void Test_Runner::cases_snapshot(std::vector<Case_Result>& cases_out, int max_count) const
+    void Test_Runner::cases_snapshot(std::vector<Case_Result>& cases_out, uint64_t max_count) const
     {
         std::lock_guard<std::mutex> 锁(mtx_);
         cases_out.clear();
-        //只拷贝末尾 max_count 条
-        const std::size_t 起始 = cases_.size() > static_cast<std::size_t>(max_count)
-            ? cases_.size() - static_cast<std::size_t>(max_count) : 0;
+        //只拷贝末尾 max_count 条（默认不限量）
+        const std::size_t 上限 = max_count >= static_cast<uint64_t>(cases_.size())
+            ? cases_.size() : static_cast<std::size_t>(max_count);
+        const std::size_t 起始 = cases_.size() - 上限;
         for (std::size_t i = 起始; i < cases_.size(); ++i)
             cases_out.push_back(cases_[i]);
     }
 
-    void Test_Runner::output_tail(std::vector<Output_Line>& lines_out, int max_count) const
+    void Test_Runner::output_tail(std::vector<Output_Line>& lines_out, uint64_t max_count) const
     {
         std::lock_guard<std::mutex> 锁(mtx_);
         lines_out.clear();
-        //只拷贝末尾 max_count 条
-        const std::size_t 起始 = output_.size() > static_cast<std::size_t>(max_count)
-            ? output_.size() - static_cast<std::size_t>(max_count) : 0;
+        //只拷贝末尾 max_count 条（默认不限量）
+        const std::size_t 上限 = max_count >= static_cast<uint64_t>(output_.size())
+            ? output_.size() : static_cast<std::size_t>(max_count);
+        const std::size_t 起始 = output_.size() - 上限;
         for (std::size_t i = 起始; i < output_.size(); ++i)
             lines_out.push_back(output_[i]);
     }
@@ -393,7 +407,7 @@ namespace 银测
     void Test_Runner::line_append(const std::string& text, int level)
     {
         //超出上限丢弃最旧
-        if (static_cast<int>(output_.size()) >= 输出上限)
+        if (output_.size() >= 输出上限)
             output_.erase(output_.begin());
         output_.push_back(Output_Line{text, level});
     }
@@ -401,21 +415,28 @@ namespace 银测
     void Test_Runner::case_store(const Case_Result& 结果)
     {
         //超出上限丢弃最旧
-        if (static_cast<int>(cases_.size()) >= 结果上限)
+        if (cases_.size() >= 结果上限)
             cases_.erase(cases_.begin());
         cases_.push_back(结果);
+        //状态计数独立于结果缓冲，保证大轮次显示准确
+        if (结果.status == Case_Status::Passed)
+            ++通过计数_;
+        else if (结果.status == Case_Status::Failed)
+            ++失败计数_;
+        else
+            ++跳过计数_;
     }
 
     void Test_Runner::round_run(const std::vector<std::string>& cases, const std::string& 过滤串)
     {
         const auto 开始 = std::chrono::steady_clock::now();
 
-        int 轮通过 = 0;
-        int 轮失败 = 0;
-        int 轮跳过 = 0;
-        int 轮总数 = 0;
+        uint64_t 轮通过 = 0;
+        uint64_t 轮失败 = 0;
+        uint64_t 轮跳过 = 0;
+        uint64_t 轮总数 = 0;
         //本轮不稳定用例数（首轮失败、重试通过）
-        int 轮不稳定 = 0;
+        uint64_t 轮不稳定 = 0;
         //本轮用例（用于重试改判与落盘）
         std::vector<Case_Result> 本轮用例;
         //本轮包级错误
@@ -435,7 +456,10 @@ namespace 银测
         {
             std::lock_guard<std::mutex> 锁(mtx_);
             completed_ = 0;
-            total_ = static_cast<int>(cases.size());
+            total_ = static_cast<uint64_t>(cases.size());
+            通过计数_ = 0;
+            失败计数_ = 0;
+            跳过计数_ = 0;
             exit_code_ = 0;
             green_packages_.clear();
         }
@@ -508,8 +532,8 @@ namespace 银测
             //单个分片的执行统计
             struct 分片统计
             {
-                int 用例数 = 0;
-                int 失败数 = 0;
+                uint64_t 用例数 = 0;
+                uint64_t 失败数 = 0;
                 bool 成功 = true;
                 std::string 错误;
                 std::map<std::string, double> 套件耗时;
@@ -576,7 +600,7 @@ namespace 银测
                 };
 
                 //gtest 报告的总数：过滤模式下累加，选择模式下沿用预知总数
-                auto 总数通知 = [&](int 数量)
+                auto 总数通知 = [&](uint64_t 数量)
                 {
                     //选择模式总数已在轮首确定
                     if (!过滤模式)
@@ -644,8 +668,8 @@ namespace 银测
             }
 
             //汇总本包结果
-            int 本包失败 = 0;
-            int 本包用例数 = 0;
+            uint64_t 本包失败 = 0;
+            uint64_t 本包用例数 = 0;
             bool 全部成功 = true;
             std::map<std::string, double> 套件耗时;
             for (std::size_t 片号 = 0; 片号 < 统计表.size(); ++片号)
@@ -800,6 +824,9 @@ namespace 银测
 
                     //同步改判内存中最新一条同名列档
                     std::lock_guard<std::mutex> 锁(mtx_);
+                    //重试通过：失败计数转入通过计数
+                    --失败计数_;
+                    ++通过计数_;
                     for (std::size_t 反序 = cases_.size(); 反序 > 0; --反序)
                     {
                         Case_Result& 存档 = cases_[反序 - 1];
@@ -830,7 +857,7 @@ namespace 银测
                 total_ = 轮总数;
                 completed_ = 轮总数;
             }
-            轮汇总.round = static_cast<int>(rounds_.size()) + 1;
+            轮汇总.round = static_cast<uint64_t>(rounds_.size()) + 1;
             轮汇总.total = 轮总数;
             轮汇总.passed = 轮通过;
             轮汇总.failed = 轮失败;

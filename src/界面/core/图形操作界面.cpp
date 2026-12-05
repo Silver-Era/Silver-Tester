@@ -642,8 +642,17 @@ namespace 银测
         }
 
         图形上下文 上下文;
+        //初始窗口按主显示器可用区域收缩，避免小屏默认尺寸越界
+        int 初始宽 = static_cast<int>(窗口宽度);
+        int 初始高 = static_cast<int>(窗口高度);
+        const SDL_DisplayMode* 桌面模式 = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+        if (桌面模式 != nullptr && 桌面模式->w > 0 && 桌面模式->h > 0)
+        {
+            初始宽 = (std::min)(初始宽, static_cast<int>(桌面模式->w * 0.9f));
+            初始高 = (std::min)(初始高, static_cast<int>(桌面模式->h * 0.9f));
+        }
         上下文.窗口 = SDL_CreateWindow(窗口标题,
-            static_cast<int>(窗口宽度), static_cast<int>(窗口高度),
+            初始宽, 初始高,
             SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
         if (上下文.窗口 == nullptr)
         {

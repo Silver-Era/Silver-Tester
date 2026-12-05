@@ -94,9 +94,9 @@ namespace 银测
     bool 测试报告_写出JUnit(const 运行记录& 记录, const std::filesystem::path& 路径,
         std::string& 错误)
     {
-        const int 总数 = static_cast<int>(记录.用例.size());
-        int 失败数 = 0;
-        int 跳过数 = 0;
+        const uint64_t 总数 = static_cast<uint64_t>(记录.用例.size());
+        uint64_t 失败数 = 0;
+        uint64_t 跳过数 = 0;
         for (const Case_Result& 用例 : 记录.用例)
         {
             if (用例.status == Case_Status::Failed)
@@ -120,8 +120,8 @@ namespace 银测
 
         for (const auto& 组 : 按套件分组(记录.用例))
         {
-            int 套件失败 = 0;
-            int 套件跳过 = 0;
+            uint64_t 套件失败 = 0;
+            uint64_t 套件跳过 = 0;
             int64_t 套件毫秒 = 0;
             for (const Case_Result* 用例 : 组.second)
             {
@@ -187,10 +187,10 @@ namespace 银测
             return false;
         }
 
-        const int 总用例 = static_cast<int>(记录.用例.size());
-        int 失败数 = 0;
-        int 跳过数 = 0;
-        int 不稳定数 = 0;
+        const uint64_t 总用例 = static_cast<uint64_t>(记录.用例.size());
+        uint64_t 失败数 = 0;
+        uint64_t 跳过数 = 0;
+        uint64_t 不稳定数 = 0;
         for (const Case_Result& 用例 : 记录.用例)
         {
             if (用例.status == Case_Status::Failed)
@@ -200,7 +200,7 @@ namespace 银测
             if (用例.不稳定)
                 ++不稳定数;
         }
-        const int 通过数 = 总用例 - 失败数 - 跳过数;
+        const uint64_t 通过数 = 总用例 - 失败数 - 跳过数;
 
         流 << "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n";
         流 << "<title>SilverTester 运行报告</title>\n<style>\n";

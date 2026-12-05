@@ -97,27 +97,30 @@ target_link_libraries(ImGui PUBLIC SDL3 "${BYJY_VULKAN_LIB}")
 # 可执行目标
 # -----------------------------------------------------------------------------
 add_executable(SilverTester
-    src/主程序.cpp
-    src/编码.cpp
-    src/测试包.cpp
-    src/测试层级状态.cpp
-    src/测试选择模型.cpp
-    src/控制台选择菜单.cpp
-    src/进程执行.cpp
-    src/结果解析.cpp
-    src/测试运行器.cpp
-    src/源码追踪.cpp
-    src/用例源码索引.cpp
-    src/运行记录.cpp
-    src/测试报告.cpp
-    src/测试器设置.cpp
-    src/并行调度.cpp
-    src/测试界面.cpp
-    src/图形操作界面.cpp
+    src/应用/core/主程序.cpp
+    src/基础/core/编码.cpp
+    src/测试执行/core/测试包.cpp
+    src/测试执行/core/测试层级状态.cpp
+    src/测试执行/core/测试选择模型.cpp
+    src/测试执行/core/进程执行.cpp
+    src/测试执行/core/结果解析.cpp
+    src/测试执行/core/测试运行器.cpp
+    src/测试执行/core/运行记录.cpp
+    src/测试执行/core/测试报告.cpp
+    src/测试执行/core/测试器设置.cpp
+    src/测试执行/core/并行调度.cpp
+    src/源码洞察/core/源码追踪.cpp
+    src/源码洞察/core/用例源码索引.cpp
+    src/界面/core/控制台选择菜单.cpp
+    src/界面/core/测试界面.cpp
+    src/界面/core/图形操作界面.cpp
 )
 
 target_include_directories(SilverTester PRIVATE
-    "${SILVERTESTER_ROOT}/src"
+    "${SILVERTESTER_ROOT}/src/基础"
+    "${SILVERTESTER_ROOT}/src/测试执行"
+    "${SILVERTESTER_ROOT}/src/源码洞察"
+    "${SILVERTESTER_ROOT}/src/界面"
     "${SILVERTESTER_ROOT}/external/Json"
     "${IMGUI_ROOT}"
     "${IMGUI_ROOT}/imgui"

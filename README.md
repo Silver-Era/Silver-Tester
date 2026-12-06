@@ -30,6 +30,7 @@ Silver-Tester/
 ├── CMakePresets.json
 ├── cmake/
 ├── external/               # SDL3 等
+├── packages/               # 测试包定义（运行时数据，不纳入版本管理）
 └── src/
     ├── 基础/               # 编码、测试运行记录、基础公共头
     │   ├── core/编码.cpp

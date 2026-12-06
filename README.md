@@ -22,16 +22,15 @@ SilverTester 是脱离游戏 / 渲染工程的**独立测试宿主**：自建 SD
 
 ## 二、目录结构
 
+> 2026-12 已重构为五个模块目录（基础 / 应用 / 测试执行 / 源码洞察 / 界面）；下方为重构前结构，**以 §8.1 为准**。
+
 ```text
 Silver-Tester/
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── cmake/
 ├── external/               # SDL3 等
-├── packages/
-│   ├── Foundation.json
-│   ├── System.json
-│   └── Renderer.json
+├── packages/               # 运行时数据（已加入 .gitignore，不进版本管理）
 └── src/
     ├── 主程序.cpp / 主程序入口
     ├── 图形操作界面.cpp/.h

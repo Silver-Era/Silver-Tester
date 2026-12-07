@@ -108,4 +108,3 @@ cmake --build out/build/x64-Release
 ## 七、相关仓库
 
 - 引擎总仓：https://github.com/Silver-Era/Silver-Engine
-- 渲染层：https://github.com/yuxingyuzhong/SilverEra-Renderer

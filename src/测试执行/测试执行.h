@@ -7,6 +7,7 @@
 #include "测试层级状态.h"
 #include "测试选择模型.h"
 #include "进程执行.h"
+#include "测试构建.h"
 #include "测试运行器.h"
 #include "运行记录.h"
 #include "测试报告.h"

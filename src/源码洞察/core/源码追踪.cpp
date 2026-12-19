@@ -2,6 +2,8 @@
 #include "源码追踪.h"
 
 #include "编码.h"
+//运行时目录（追踪基线位置）
+#include "运行时目录.h"
 #include "进程执行.h"
 
 #include "nlohmann/json.hpp"
@@ -83,22 +85,11 @@ namespace 银测
         bool 已扫描 = false;
         std::atomic<bool> 待刷新{ false };
 
-        //程序目录
-        std::filesystem::path 程序目录获取(void)
-        {
-            wchar_t 缓冲[MAX_PATH] = {};
-            const DWORD 长度 = ::GetModuleFileNameW(nullptr, 缓冲, MAX_PATH);
-            //取不到时退回当前目录
-            if (长度 == 0)
-                return std::filesystem::current_path();
-            return std::filesystem::path(std::wstring(缓冲, 长度)).parent_path();
-        }
-
-        //基线文件路径
+        //基线文件路径（运行时目录下）
         std::filesystem::path 基线文件路径(void)
         {
             //中文文件名必须用宽字符拼接，避免按系统 ANSI 解释
-            return 程序目录获取() / L"out" / L"追踪基线.json";
+            return 运行时目录_获取() / L"追踪基线.json";
         }
 
         //反斜杠转正斜杠

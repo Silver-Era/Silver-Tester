@@ -3,6 +3,8 @@
 
 //UTF-8 与本地路径互转
 #include "编码.h"
+//运行时目录（未初始化时的默认记录目录）
+#include "运行时目录.h"
 
 //并行配置解析/序列化
 #include "并行调度.h"
@@ -61,9 +63,9 @@ namespace 银测
     std::filesystem::path 设置_默认记录目录(void)
     {
         std::lock_guard<std::mutex> 锁(全局锁);
-        //未初始化时退回当前目录
+        //未初始化时退回运行时目录下的运行记录
         if (配置文件路径.empty())
-            return std::filesystem::current_path() / 编码_utf8到路径("运行记录");
+            return 运行时路径_获取("运行记录");
         return 配置文件路径.parent_path() / 编码_utf8到路径("运行记录");
     }
 

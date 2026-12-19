@@ -2,4 +2,5 @@
 #pragma once
 
 #include "编码.h"
+#include "运行时目录.h"
 #include "测试运行记录.h"

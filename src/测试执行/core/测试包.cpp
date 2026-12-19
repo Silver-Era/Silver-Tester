@@ -177,13 +177,52 @@ namespace 银测
             输出.有并行配置 = true;
         }
 
-        //可执行文件必须存在
-        std::error_code 错误码;
-        if (!std::filesystem::is_regular_file(输出.可执行文件, 错误码))
+        //构建配置（清单 build 字段）
+        输出.构建 = 构建配置{};
+        输出.有构建配置 = false;
+        const auto 构建字段 = 根.find("build");
+        if (构建字段 != 根.end())
         {
-            错误 = "测试包可执行文件不存在：" + 编码_路径到utf8(输出.可执行文件);
-            return false;
+            //build 必须是对象
+            if (!构建字段->is_object())
+            {
+                错误 = "清单 build 配置无效（应为对象）：" + 编码_路径到utf8(清单路径);
+                return false;
+            }
+            const std::string 构建目录 = 字段_字符串(*构建字段, "directory", "");
+            if (构建目录.empty())
+            {
+                错误 = "清单 build 缺少 directory：" + 编码_路径到utf8(清单路径);
+                return false;
+            }
+            输出.构建.目录 = 相对路径_解析(清单目录, 构建目录);
+            输出.构建.配置预设 = 字段_字符串(*构建字段, "configure_preset", "");
+            输出.构建.构建预设 = 字段_字符串(*构建字段, "preset", "");
+
+            //可选构建目标
+            输出.构建.目标 = 字段_字符串(*构建字段, "target", "");
+
+            //构建超时
+            const auto 构建超时字段 = 构建字段->find("timeout_ms");
+            if (构建超时字段 != 构建字段->end() && 构建超时字段->is_number_integer())
+                输出.构建.超时毫秒 = 构建超时字段->get<int>();
+
+            //额外构建参数
+            输出.构建.附加参数.clear();
+            const auto 构建参数字段 = 构建字段->find("args");
+            if (构建参数字段 != 构建字段->end() && 构建参数字段->is_array())
+            {
+                for (const auto& 项 : *构建参数字段)
+                {
+                    //只收字符串参数
+                    if (项.is_string())
+                        输出.构建.附加参数.push_back(项.get<std::string>());
+                }
+            }
+            输出.有构建配置 = true;
         }
+
+        //可执行文件是否存在由调用方在自动构建后检查
         return true;
     }
 

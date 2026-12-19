@@ -99,10 +99,12 @@ target_link_libraries(ImGui PUBLIC SDL3 "${BYJY_VULKAN_LIB}")
 add_executable(SilverTester
     src/应用/core/主程序.cpp
     src/基础/core/编码.cpp
+    src/基础/core/运行时目录.cpp
     src/测试执行/core/测试包.cpp
     src/测试执行/core/测试层级状态.cpp
     src/测试执行/core/测试选择模型.cpp
     src/测试执行/core/进程执行.cpp
+    src/测试执行/core/测试构建.cpp
     src/测试执行/core/结果解析.cpp
     src/测试执行/core/测试运行器.cpp
     src/测试执行/core/运行记录.cpp

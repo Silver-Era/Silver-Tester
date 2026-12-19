@@ -1,8 +1,12 @@
 //主程序 —— SilverTester 命令行入口
 #include "控制台选择菜单.h"
 #include "编码.h"
+//运行时目录（.SilverTest）
+#include "运行时目录.h"
 #include "图形操作界面.h"
 #include "测试包.h"
+//缺失可执行文件时自动构建
+#include "测试构建.h"
 #include "测试层级状态.h"
 #include "测试运行器.h"
 #include "测试选择模型.h"
@@ -96,7 +100,8 @@ namespace 银测
                 "  SilverTester --run  [选项]\n"
                 "\n"
                 "选项：\n"
-                "  --packages <目录>    测试包清单目录（缺省为程序目录/packages）\n"
+                "  --here               以当前工作目录为基准（右键菜单使用）\n"
+                "  --packages <目录>    测试包清单目录（缺省为当前目录/.SilverTest/packages）\n"
                 "  --package <标识>     只处理指定包，可重复\n"
                 "  --filter <过滤串>    gtest 过滤串，直接透传\n"
                 "  --selector <模式>    off / console / window（缺省：无过滤串时 window）\n"
@@ -112,18 +117,18 @@ namespace 银测
                 "  --timeout <毫秒>     覆盖单包超时\n"
                 "  --verbose            失败时打印测试包原始输出\n"
                 "  --wait               结束后等待按键\n"
-                "  --help               显示本帮助\n");
+                "  --help               显示本帮助\n"
+                "\n"
+                "运行时目录：当前工作目录/.SilverTest（需提前创建），\n"
+                "其中存放 测试器配置.json、追踪基线.json、运行记录/ 与 packages/。\n"
+                "测试包可执行文件缺失且清单提供 build 段时，启动阶段会自动编译。\n");
         }
 
-        //取可执行文件所在目录
-        std::filesystem::path 程序目录()
+        //图形模式下用消息框提示启动错误（避免右键启动时控制台一闪而过）
+        void 图形模式错误提示(const std::string& 文本)
         {
-            wchar_t 缓冲[MAX_PATH] = {};
-            const DWORD 长度 = ::GetModuleFileNameW(nullptr, 缓冲, MAX_PATH);
-            //取不到时退回当前目录
-            if (长度 == 0)
-                return std::filesystem::current_path();
-            return std::filesystem::path(std::wstring(缓冲, 长度)).parent_path();
+            const std::wstring 宽文本 = 编码_utf8到宽(文本);
+            ::MessageBoxW(nullptr, 宽文本.c_str(), L"SilverTester", MB_ICONERROR | MB_OK);
         }
 
         //测试包标识到层级的映射
@@ -303,6 +308,10 @@ namespace 银测
                     输出.详细 = true;
                 else if (项 == "--wait")
                     输出.等待 = true;
+                else if (项 == "--here")
+                {
+                    //显式以当前工作目录为运行时基准；与默认行为一致，供右键菜单稳定调用
+                }
                 else if (项 == "--help" || 项 == "-h")
                 {
                     帮助_打印();
@@ -679,12 +688,26 @@ namespace 银测
             //未显式指定选择器：无过滤串走图形界面，有过滤串走无界面（仅执行模式）
             if (选项值.运行 && !选项值.选择器已指定)
                 选项值.选择器 = 选项值.过滤串.empty() ? "window" : "off";
-            //缺省包目录为程序目录/packages
+            //运行时目录：当前工作目录/.SilverTest（消费者需提前创建）
+            const std::filesystem::path 工作目录 = std::filesystem::current_path();
+            运行时目录_设置(工作目录 / 编码_utf8到路径(".SilverTest"));
+            if (!运行时目录_存在())
+            {
+                const std::string 错误文本 = "运行时目录不存在："
+                    + 编码_路径到utf8(运行时目录_获取())
+                    + "\n请先在当前目录创建 .SilverTest 目录，并在其中放置 packages/ 与测试器配置.json";
+                std::fprintf(stderr, "错误：%s\n", 错误文本.c_str());
+                //图形模式补一个消息框，避免右键启动时看不到错误
+                if (选项值.运行 && 选项值.选择器 == "window")
+                    图形模式错误提示(错误文本);
+                return 2;
+            }
+            //缺省包目录为运行时目录/packages
             if (选项值.包目录.empty())
-                选项值.包目录 = 程序目录() / "packages";
+                选项值.包目录 = 运行时路径_获取("packages");
 
-            //测试器设置：配置文件位于程序目录；记录目录可在界面修改并跨会话保留
-            设置_初始化(程序目录() / 编码_utf8到路径("测试器配置.json"));
+            //测试器设置：配置文件位于运行时目录；记录目录可在界面修改并跨会话保留
+            设置_初始化(运行时路径_获取("测试器配置.json"));
             const 测试器设置 用户设置 = 设置_读取();
             std::filesystem::path 记录目录 = 用户设置.记录目录;
             //未配置时使用默认目录
@@ -703,9 +726,36 @@ namespace 银测
             包_筛选(包集, 选项值.包筛选);
             if (包集.empty())
             {
-                std::fprintf(stderr, "错误：没有可用测试包（目录：%s）\n",
-                    编码_路径到utf8(选项值.包目录).c_str());
+                const std::string 错误文本 = "没有可用测试包（目录："
+                    + 编码_路径到utf8(选项值.包目录) + "）";
+                std::fprintf(stderr, "错误：%s\n", 错误文本.c_str());
+                //图形模式补一个消息框，避免右键启动时看不到错误
+                if (选项值.运行 && 选项值.选择器 == "window")
+                    图形模式错误提示(错误文本);
                 return 2;
+            }
+
+            //缺失可执行文件：按清单 build 段自动构建（逐个执行，失败不阻塞其余包）
+            std::map<std::string, std::string> 构建错误表;
+            for (auto& 包 : 包集)
+            {
+                //可执行文件已存在
+                if (测试包_可执行文件存在(包))
+                    continue;
+                //未配置构建方式：留给列举阶段给出明确错误
+                if (!包.有构建配置)
+                    continue;
+                std::printf("[构建] %s：可执行文件缺失，开始构建…\n", 包.标识.c_str());
+                std::fflush(stdout);
+                std::string 构建错误;
+                if (测试包_构建(包, 选项值.详细, 构建错误))
+                    std::printf("[构建] %s：完成\n", 包.标识.c_str());
+                else
+                {
+                    std::fprintf(stderr, "[构建] %s 失败：%s\n",
+                        包.标识.c_str(), 构建错误.c_str());
+                    构建错误表[包.标识] = 构建错误;
+                }
             }
 
             //逐包列举套件，同时准备运行包与建树来源
@@ -722,6 +772,23 @@ namespace 银测
                 //透传参数追加到包自带参数之后
                 for (const auto& 透传 : 选项值.透传参数)
                     准备.包.附加参数.push_back(透传);
+
+                //自动构建失败：直接记为列举错误
+                const auto 构建命中 = 构建错误表.find(准备.包.标识);
+                if (构建命中 != 构建错误表.end())
+                {
+                    准备.列举错误 = "自动构建失败：" + 构建命中->second;
+                    准备集.push_back(std::move(准备));
+                    continue;
+                }
+                //可执行文件仍缺失且没有构建配置
+                if (!测试包_可执行文件存在(准备.包))
+                {
+                    准备.列举错误 = "测试包可执行文件不存在且未配置 build："
+                        + 编码_路径到utf8(准备.包.可执行文件);
+                    准备集.push_back(std::move(准备));
+                    continue;
+                }
 
                 std::string 列举错误;
                 if (!运行_列举(准备.包, 准备.套件, 列举错误))

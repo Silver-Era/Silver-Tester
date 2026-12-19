@@ -11,6 +11,23 @@
 //银测命名空间
 namespace 银测
 {
+    //测试包构建配置（可执行文件缺失时用于自动编译）
+    struct 构建配置
+    {
+        //构建目录（相对清单目录解析）
+        std::filesystem::path 目录;
+        //可选：CMake 配置预设（构建目录尚未配置时先执行）
+        std::string 配置预设;
+        //CMake 构建预设（为空时以构建目录为参数执行 cmake --build）
+        std::string 构建预设;
+        //可选：构建目标
+        std::string 目标;
+        //追加到构建命令的额外参数
+        std::vector<std::string> 附加参数;
+        //构建超时（毫秒，<=0 表示不限）
+        int 超时毫秒 = 600000;
+    };
+
     //一个可被调度的测试包（对应一份清单文件）
     struct 测试包
     {
@@ -40,6 +57,10 @@ namespace 银测
         并行覆盖 并行;
         //清单是否提供了 parallel 字段
         bool 有并行配置 = false;
+        //构建配置（清单 build 字段）
+        构建配置 构建;
+        //清单是否提供了 build 字段
+        bool 有构建配置 = false;
         //清单文件自身路径
         std::filesystem::path 清单路径;
     };

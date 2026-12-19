@@ -73,6 +73,10 @@ namespace 银测
             bool 详细 = false;
             //结束后是否等待按键
             bool 等待 = false;
+            //无头截图选项
+            截图选项 截图;
+            //是否启用无头截图
+            bool 截图模式 = false;
             //原样透传给测试包的 --gtest_* 参数
             std::vector<std::string> 透传参数;
         };
@@ -117,6 +121,9 @@ namespace 银测
                 "  --timeout <毫秒>     覆盖单包超时\n"
                 "  --verbose            失败时打印测试包原始输出\n"
                 "  --wait               结束后等待按键\n"
+                "  --screenshot <文件>  无头截图：隐藏窗口渲染若干帧后保存 PNG\n"
+                "  --screenshot-size <宽x高>  截图尺寸（缺省 1280x800）\n"
+                "  --screenshot-frames <n>    截图前渲染帧数（缺省 3）\n"
                 "  --help               显示本帮助\n"
                 "\n"
                 "运行时目录：当前工作目录/.SilverTest（需提前创建），\n"
@@ -308,6 +315,48 @@ namespace 银测
                     输出.详细 = true;
                 else if (项 == "--wait")
                     输出.等待 = true;
+                else if (项 == "--screenshot")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    输出.截图.路径 = 编码_utf8到路径(文本);
+                    输出.截图模式 = true;
+                }
+                else if (项 == "--screenshot-size")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    const std::size_t 分隔 = 文本.find_first_of("xX*");
+                    if (分隔 == std::string::npos)
+                    {
+                        错误 = "--screenshot-size 需为 宽x高，例如 1280x800";
+                        return false;
+                    }
+                    const int 宽 = std::atoi(文本.substr(0, 分隔).c_str());
+                    const int 高 = std::atoi(文本.substr(分隔 + 1).c_str());
+                    if (宽 < 64 || 高 < 64 || 宽 > 8192 || 高 > 8192)
+                    {
+                        错误 = "--screenshot-size 宽高需在 64..8192 之间";
+                        return false;
+                    }
+                    输出.截图.宽 = static_cast<uint32_t>(宽);
+                    输出.截图.高 = static_cast<uint32_t>(高);
+                }
+                else if (项 == "--screenshot-frames")
+                {
+                    std::string 文本;
+                    if (!取值(文本))
+                        return false;
+                    const int 数量 = std::atoi(文本.c_str());
+                    if (数量 < 1)
+                    {
+                        错误 = "--screenshot-frames 必须大于 0";
+                        return false;
+                    }
+                    输出.截图.帧数 = static_cast<uint32_t>(数量);
+                }
                 else if (项 == "--here")
                 {
                     //显式以当前工作目录为运行时基准；与默认行为一致，供右键菜单稳定调用
@@ -498,7 +547,8 @@ namespace 银测
             //图形界面优先（缺省交互形态）
             if (选项值.选择器 == "window")
             {
-                if (!图形操作界面_运行(模型, std::move(运行包集), 选项值.详细))
+                if (!图形操作界面_运行(模型, std::move(运行包集), 选项值.详细,
+                    选项值.截图模式 ? &选项值.截图 : nullptr))
                     return 2;
                 return 0;
             }
@@ -685,6 +735,13 @@ namespace 银测
             //未指定动作时默认执行并开图形界面（双击即可使用）
             if (!选项值.列举 && !选项值.运行)
                 选项值.运行 = true;
+            //截图模式强制图形界面
+            if (选项值.截图模式)
+            {
+                选项值.运行 = true;
+                选项值.选择器 = "window";
+                选项值.选择器已指定 = true;
+            }
             //未显式指定选择器：无过滤串走图形界面，有过滤串走无界面（仅执行模式）
             if (选项值.运行 && !选项值.选择器已指定)
                 选项值.选择器 = 选项值.过滤串.empty() ? "window" : "off";
@@ -881,8 +938,8 @@ namespace 银测
                 退出码 = 运行_执行模式(选项值, 运行包集, 模型, 运行器);
             }
 
-            //结束后是否等待（复用旧判定；默认 off 不等待）
-            if (选项值.运行 &&
+            //结束后是否等待（复用旧判定；截图模式直接退出）
+            if (选项值.运行 && !选项值.截图模式 &&
                 (选项值.等待 || 需要等待退出(选项值.选择器, !选项值.透传参数.empty(), 选项值.选择器已指定)))
             {
                 std::printf("\n按回车键退出...");

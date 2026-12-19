@@ -135,7 +135,7 @@ if(MSVC)
     target_compile_definitions(SilverTester PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX SDL_MAIN_HANDLED)
 endif()
 
-target_link_libraries(SilverTester PRIVATE ImGui)
+target_link_libraries(SilverTester PRIVATE ImGui windowscodecs)
 
 # 产物落在工程根目录，与既有各层「产物在层根」的习惯一致
 set_target_properties(SilverTester PROPERTIES
